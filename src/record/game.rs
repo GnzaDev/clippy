@@ -203,7 +203,7 @@ fn product_name(path: &str) -> Option<String> {
             return None;
         }
         let translations = std::slice::from_raw_parts(value.cast::<u16>(), len as usize / 2);
-        for t in translations.chunks_exact(2) {
+        for t in translations.as_chunks::<2>().0 {
             let key = HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\ProductName", t[0], t[1]));
             if VerQueryValueW(block, &key, &mut value, &mut len).as_bool() && !value.is_null() && len > 1 {
                 let name = String::from_utf16_lossy(std::slice::from_raw_parts(value.cast::<u16>(), len as usize));
