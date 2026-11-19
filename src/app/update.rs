@@ -19,7 +19,7 @@ use crate::i18n::{tr, trf};
 use crate::log::{app_dir, log};
 
 /// Repositorio público donde se publican las versiones (Releases).
-pub const REPO: &str = "santiremedi/clippy";
+pub const REPO: &str = "GnzaDev/clippy";
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
@@ -44,7 +44,8 @@ pub struct State {
 }
 
 fn state_file() -> PathBuf {
-    app_dir().join("update.json")
+    // No reutilizar URLs de actualizaciones del proyecto original.
+    app_dir().join("update-gnzadev.json")
 }
 
 pub fn load() -> State {

@@ -71,7 +71,7 @@ fn run(s: &Shared, ctx: &egui::Context, watch_tray: bool) {
         let dirs = s.dirs.lock().unwrap().clone();
         let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
         let notes: Vec<HANDLE> =
-            dirs.iter().filter_map(|d| unsafe { FindFirstChangeNotificationW(&HSTRING::from(d.as_os_str()), false, filter).ok() }).collect();
+            dirs.iter().filter_map(|d| unsafe { FindFirstChangeNotificationW(&HSTRING::from(d.as_os_str()), true, filter).ok() }).collect();
         let tray = if watch_tray { tray_pid().and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok() }) } else { None };
         let mut handles = vec![wake];
         handles.extend(&notes);

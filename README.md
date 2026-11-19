@@ -9,6 +9,22 @@ Descarga y novedades en [clpy.vercel.app](https://clpy.vercel.app). Las versione
 los [Releases](https://github.com/santiremedi/clippy/releases) de este repo, que es donde las busca
 el actualizador automático.
 
+## Cambios de este fork
+
+- **Carpetas por juego:** los clips nuevos van a `<carpeta de clips>/<nombre del juego>/`.
+  Se usa ProductName del ejecutable; si no está disponible, su nombre sin `.exe`.
+  Sin juego detectado van a `Escritorio/`. Los clips existentes no se mueven.
+- **Salida de audio:** en la sección Audio podés elegir auriculares, parlantes, HDMI o una salida virtual.
+  `Predeterminado` conserva los canales Juego / Escritorio originales. Al elegir una salida concreta,
+  el control `Salida seleccionada` graba todo lo que suene por ella, incluido el juego, sin duplicarlo.
+  El micrófono sigue siendo independiente y no se cambia la salida de Windows.
+  Si la salida se desconecta, no se captura otra automáticamente: reconectala o elegí otra.
+  Tocá `Actualizar` para buscar dispositivos conectados.
+- El actualizador consulta este fork y no reutiliza la caché de actualizaciones del original.
+
+Antes de distribuir un ejecutable modificado hay que elegir nombre e ícono propios, como pide el
+proyecto original. Este fork conserva su licencia GPL-3.0-or-later.
+
 ## Compilar
 
 ```bash
@@ -16,7 +32,7 @@ cargo build --release
 ```
 
 El exe queda en `target/release/clippy.exe`. Para publicar se renombra a `Clippy.exe`
-(el actualizador busca ese nombre exacto en el último release de `santiremedi/clippy`).
+(el actualizador de este fork busca ese nombre exacto en el último release de `GnzaDev/clippy`).
 
 Para probar mientras desarrollás, con los modos de prueba sin ventana (no van en el exe publicado).
 Compila en segundos porque no usa LTO; queda en `target/fast/clippy.exe`:

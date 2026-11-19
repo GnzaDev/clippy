@@ -66,9 +66,8 @@ struct SettingsApp {
     watcher: Watcher,
     mtime: Option<SystemTime>,
     clips: (usize, Option<SystemTime>),
-    /// Carpeta y fecha de la última vez que se contaron los clips.
-    clips_seen: Option<(std::path::PathBuf, Option<SystemTime>)>,
     mics: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
     /// Versión nueva disponible y estado de la descarga.
     update: Option<(String, String)>,
     update_status: Shared<Result<(), String>>,
@@ -115,8 +114,8 @@ impl SettingsApp {
             watcher,
             mtime: config::config_mtime(),
             clips: (0, None),
-            clips_seen: None,
             mics: audio::capture_devices(),
+            outputs: audio::output_devices(),
             update: None,
             update_status: Default::default(),
             updating: false,
@@ -248,11 +247,8 @@ impl SettingsApp {
         // Las novedades quedan listas cuando arranca la grabadora recién actualizada (a veces después
         // de abrir esta ventana, si hubo que bajar el texto).
         self.news = update::news();
-        let seen = (self.cfg.output_dir.clone(), std::fs::metadata(&self.cfg.output_dir).and_then(|m| m.modified()).ok());
-        if self.clips_seen.as_ref() != Some(&seen) {
-            self.clips = count_clips(&self.cfg.output_dir);
-            self.clips_seen = Some(seen);
-        }
+        // Un clip dentro de una carpeta de juego no cambia la fecha de la raíz.
+        self.clips = count_clips(&self.cfg.output_dir);
         // Si se cambió algo desde la bandeja (ej. pausar), reflejarlo acá.
         let m = config::config_mtime();
         if m != self.mtime {
@@ -426,7 +422,18 @@ fn count_clips(dir: &Path) -> (usize, Option<SystemTime>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return (0, None) };
     let mut n = 0;
     let mut last = None;
+    let mut entries = Vec::new();
     for e in rd.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            entries.extend(std::fs::read_dir(e.path()).into_iter().flatten().flatten());
+        } else {
+            entries.push(e);
+        }
+    }
+    for e in entries {
+        if !e.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
         let p = e.path();
         if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
             n += 1;
@@ -438,4 +445,30 @@ fn count_clips(dir: &Path) -> (usize, Option<SystemTime>) {
         }
     }
     (n, last)
+}
+
+#[cfg(all(test, feature = "devtools"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_count_includes_game_folders_and_existing_root_clips() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("clip-count-{}-{stamp}", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        std::fs::create_dir_all(root.join("Game")).unwrap();
+        std::fs::create_dir_all(root.join("Not a clip.mp4")).unwrap();
+        std::fs::write(root.join("old.mp4"), []).unwrap();
+        std::fs::write(root.join("Game/new.MP4"), []).unwrap();
+        std::fs::write(root.join("Game/notes.txt"), []).unwrap();
+        let (count, last) = count_clips(&root);
+        assert_eq!(count, 2);
+        assert!(last.is_some());
+        std::fs::remove_file(root.join("old.mp4")).unwrap();
+        assert_eq!(count_clips(&root).0, 1);
+    }
 }
