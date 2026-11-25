@@ -224,7 +224,12 @@ impl SettingsApp {
     pub(super) fn about_section(&mut self, ui: &mut egui::Ui) {
         section(ui, tr!("Acerca de", "About", "Sobre"), |ui| {
             row(ui, tr!("Versión", "Version", "Versão"), LABEL_W, |ui| {
-                ui.label(RichText::new(format!("Clippy {}", env!("CARGO_PKG_VERSION"))).color(TEXT));
+                let version = env!("CARGO_PKG_VERSION");
+                ui.label(RichText::new(trf!(
+                    "Clippy {version} · Modificado por gnz",
+                    "Clippy {version} · Modified by gnz",
+                    "Clippy {version} · Modificado por gnz"
+                )).color(TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match self.update.clone() {
                     Some((v, _)) => {
                         let busy = self.update_busy();

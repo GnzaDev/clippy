@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 use crate::log::file_stamp;
 use crate::i18n::{tr, trf};
 use crate::ui_kit::theme::*;
+use super::discord;
 use super::media::Progress;
 use crate::mf::Mf;
 use super::library;
@@ -23,6 +24,7 @@ pub(super) enum Quality {
     Medium,
     Low,
     MaxSize,
+    Discord,
 }
 
 impl Quality {
@@ -33,6 +35,7 @@ impl Quality {
             Quality::Medium => "media",
             Quality::Low => "baja",
             Quality::MaxSize => "tamano",
+            Quality::Discord => "discord",
         }
     }
     fn from_id(s: &str) -> Self {
@@ -41,6 +44,7 @@ impl Quality {
             "media" => Quality::Medium,
             "baja" => Quality::Low,
             "tamano" => Quality::MaxSize,
+            "discord" => Quality::Discord,
             _ => Quality::Recommended,
         }
     }
@@ -51,7 +55,7 @@ impl Quality {
             Quality::Recommended => 0.13,
             Quality::Medium => 0.10,
             Quality::Low => 0.06,
-            Quality::MaxSize => 0.13,
+            Quality::MaxSize | Quality::Discord => 0.13,
         }
     }
 }
@@ -63,6 +67,7 @@ pub(super) struct ExportDialog {
     fps: u32,
     quality: Quality,
     size_mb: u32,
+    discord: discord::Options,
 }
 
 struct ExportPlan {
@@ -98,6 +103,7 @@ impl EditorApp {
             fps: self.prefs.export_fps,
             quality: self.prefs.export_quality,
             size_mb: self.prefs.export_size_mb.max(1),
+            discord: self.prefs.discord.normalized(),
         });
     }
 
@@ -107,8 +113,15 @@ impl EditorApp {
         let src = self.loader.probe(&edit.first_video()?.path)?;
         let total_s = (edit.len() as f64 / 1e7).max(0.1);
         let src_fps = src.fps().max(1.0);
-        let (ow, oh) = media::canvas_size((src.width, src.height), edit.ratio, d.height);
-        let ofps = if d.fps == 0 || d.fps as f64 >= src_fps - 0.5 { src_fps } else { d.fps as f64 };
+        let automatic = if d.quality == Quality::Discord {
+            Some(discord::settings(total_s, media::canvas_size((src.width, src.height), edit.ratio, 0), src_fps, d.discord)?)
+        } else {
+            None
+        };
+        let height = automatic.as_ref().map_or(d.height, |s| s.height);
+        let fps = automatic.as_ref().map_or(d.fps, |s| s.fps);
+        let (ow, oh) = media::canvas_size((src.width, src.height), edit.ratio, height);
+        let ofps = if fps == 0 || fps as f64 >= src_fps - 0.5 { src_fps } else { fps as f64 };
         let original = d.height == 0 && d.fps == 0 && d.quality == Quality::Recommended;
 
         // ¿Se puede copiar sin recodificar? Una sola pista de piezas pegadas, del mismo formato y con
@@ -147,6 +160,7 @@ impl EditorApp {
         drop(info);
 
         let (bitrate, constant) = match d.quality {
+            Quality::Discord => (automatic.as_ref()?.bitrate, true),
             Quality::MaxSize => {
                 let bits = d.size_mb as f64 * 1_000_000.0 * 8.0 * 0.94 / total_s - 192_000.0;
                 (bits.clamp(300_000.0, 80_000_000.0) as u32, true)
@@ -156,7 +170,8 @@ impl EditorApp {
                 (b.clamp(1_500_000.0, 80_000_000.0) as u32, false)
             }
         };
-        let render_bytes = (bitrate as f64 + 192_000.0) * total_s / 8.0;
+        let audio_bitrate = if d.quality == Quality::Discord { discord::AUDIO_BITRATE } else { 192_000 };
+        let render_bytes = (bitrate as f64 + audio_bitrate as f64) * total_s / 8.0;
         let low = (bitrate as f64) / (ow as f64 * oh as f64 * ofps) < 0.045;
         Some(ExportPlan {
             width: ow,
@@ -184,7 +199,7 @@ impl EditorApp {
                 (w.min(h), s.fps().round() as u32)
             })
             .unwrap_or((1080, 60));
-        let plan = self.export_plan(&d);
+        let mut plan = None;
         let max_h = (ctx.screen_rect().height() - 240.0).max(200.0);
         let mut action = 0;
         let title = tr!("Exportar video", "Export video", "Exportar vídeo");
@@ -218,47 +233,82 @@ impl EditorApp {
                     });
                     ui.add_space(10.0);
                     caption(ui, tr!("Formato", "Format", "Formato"));
-                    let orig_res = format!("Original · {src_h}p");
-                    let mut res_opts: Vec<(u32, String)> = vec![(0, orig_res)];
-                    for h in [1440u32, 1080, 720] {
-                        if h < src_h {
-                            res_opts.push((h, format!("{h}p")));
+                    row(ui, tr!("Destino", "Destination", "Destino"), 170.0, |ui| {
+                        let mut discord = d.quality == Quality::Discord;
+                        if seg(ui, &mut discord, &[
+                            (false, tr!("Normal", "Normal", "Normal")),
+                            (true, tr!("Discord · 10 MB", "Discord · 10 MB", "Discord · 10 MB")),
+                        ]) {
+                            d.quality = if discord { Quality::Discord } else { Quality::Recommended };
+                        }
+                    });
+                    if d.quality != Quality::Discord {
+                        let orig_res = format!("Original · {src_h}p");
+                        let mut res_opts: Vec<(u32, String)> = vec![(0, orig_res)];
+                        for h in [1440u32, 1080, 720] {
+                            if h < src_h {
+                                res_opts.push((h, format!("{h}p")));
+                            }
+                        }
+                        row(ui, tr!("Resolución", "Resolution", "Resolução"), 170.0, |ui| {
+                            let opts: Vec<(u32, &str)> = res_opts.iter().map(|(v, l)| (*v, l.as_str())).collect();
+                            seg(ui, &mut d.height, &opts);
+                        });
+                        let orig_fps = format!("Original · {src_fps}");
+                        let mut fps_opts: Vec<(u32, String)> = vec![(0, orig_fps)];
+                        for f in [60u32, 30] {
+                            if f < src_fps {
+                                fps_opts.push((f, f.to_string()));
+                            }
+                        }
+                        row(ui, tr!("Cuadros por segundo", "Frames per second", "Quadros por segundo"), 170.0, |ui| {
+                            let opts: Vec<(u32, &str)> = fps_opts.iter().map(|(v, l)| (*v, l.as_str())).collect();
+                            seg(ui, &mut d.fps, &opts);
+                        });
+                        row(ui, tr!("Calidad", "Quality", "Qualidade"), 170.0, |ui| {
+                            seg(
+                                ui,
+                                &mut d.quality,
+                                &[
+                                    (Quality::Recommended, tr!("Recomendada", "Recommended", "Recomendada")),
+                                    (Quality::High, tr!("Alta", "High", "Alta")),
+                                    (Quality::Medium, tr!("Media", "Medium", "Média")),
+                                    (Quality::Low, tr!("Baja", "Low", "Baixa")),
+                                    (Quality::MaxSize, tr!("Por tamaño", "By size", "Por tamanho")),
+                                ],
+                            );
+                        });
+                    }
+                    if d.quality == Quality::Discord {
+                        row(ui, tr!("Cuadros por segundo", "Frames per second", "Quadros por segundo"), 170.0, |ui| {
+                            seg(ui, &mut d.discord.fps, &[(30, "30 FPS"), (60, "60 FPS")]);
+                        });
+                        row(ui, tr!("Resolución", "Resolution", "Resolução"), 170.0, |ui| {
+                            seg(ui, &mut d.discord.height, &[
+                                (0, tr!("Automática", "Automatic", "Automática")),
+                                (1080, "1080p"), (720, "720p"), (480, "480p"),
+                            ]);
+                        });
+                        ui.label(RichText::new(tr!(
+                            "Automática ajusta la resolución, no los FPS elegidos. Audio a 128 kbps y máximo verificado de 9,5 MB; no se recorta el video.",
+                            "Automatic adjusts resolution, not your chosen FPS. Audio at 128 kbps and a verified 9.5 MB limit; the video isn't trimmed.",
+                            "Automática ajusta a resolução, não os FPS escolhidos. Áudio a 128 kbps e limite verificado de 9,5 MB; o vídeo não é cortado."
+                        )).size(12.5).color(MUTED));
+                        if src_fps < d.discord.fps {
+                            ui.label(RichText::new(trf!(
+                                "El original tiene {src_fps} FPS: se conservan, sin inventar cuadros.",
+                                "The source has {src_fps} FPS: these are preserved, without inventing frames.",
+                                "O original tem {src_fps} FPS: eles são mantidos, sem inventar quadros."
+                            )).size(12.5).color(MUTED));
                         }
                     }
-                    row(ui, tr!("Resolución", "Resolution", "Resolução"), 170.0, |ui| {
-                        let opts: Vec<(u32, &str)> = res_opts.iter().map(|(v, l)| (*v, l.as_str())).collect();
-                        seg(ui, &mut d.height, &opts);
-                    });
-                    let orig_fps = format!("Original · {src_fps}");
-                    let mut fps_opts: Vec<(u32, String)> = vec![(0, orig_fps)];
-                    for f in [60u32, 30] {
-                        if f < src_fps {
-                            fps_opts.push((f, f.to_string()));
-                        }
-                    }
-                    row(ui, tr!("Cuadros por segundo", "Frames per second", "Quadros por segundo"), 170.0, |ui| {
-                        let opts: Vec<(u32, &str)> = fps_opts.iter().map(|(v, l)| (*v, l.as_str())).collect();
-                        seg(ui, &mut d.fps, &opts);
-                    });
-                    row(ui, tr!("Calidad", "Quality", "Qualidade"), 170.0, |ui| {
-                        seg(
-                            ui,
-                            &mut d.quality,
-                            &[
-                                (Quality::Recommended, tr!("Recomendada", "Recommended", "Recomendada")),
-                                (Quality::High, tr!("Alta", "High", "Alta")),
-                                (Quality::Medium, tr!("Media", "Medium", "Média")),
-                                (Quality::Low, tr!("Baja", "Low", "Baixa")),
-                                (Quality::MaxSize, tr!("Por tamaño", "By size", "Por tamanho")),
-                            ],
-                        );
-                    });
                     if d.quality == Quality::MaxSize {
                         row(ui, tr!("Tamaño máximo", "Maximum size", "Tamanho máximo"), 170.0, |ui| {
                             seg(ui, &mut d.size_mb, &[(10, "10 MB"), (25, "25 MB"), (50, "50 MB"), (100, "100 MB")]);
                         });
                     }
                     ui.add_space(10.0);
+                    plan = self.export_plan(&d);
                     note_box(ui, |ui| match &plan {
                         Some(p) => {
                             let format = if p.copy == Some(true) {
@@ -306,9 +356,9 @@ impl EditorApp {
                             if p.low_quality {
                                 ui.label(
                                     RichText::new(tr!(
-                                        "Con ese tamaño la imagen se va a ver con poca calidad. Probá bajar la resolución o los cuadros por segundo.",
-                                        "At that size the picture will look low quality. Try lowering the resolution or the frames per second.",
-                                        "Com esse tamanho a imagem vai ficar com pouca qualidade. Tente baixar a resolução ou os quadros por segundo."
+                                        "Con ese tamaño la imagen se va a ver con poca calidad. Probá acortar el video en el editor o bajar la resolución y los FPS.",
+                                        "At that size the picture will look low quality. Try shortening the video in the editor or lowering resolution and FPS.",
+                                        "Com esse tamanho a imagem vai ficar com pouca qualidade. Tente encurtar o vídeo no editor ou baixar a resolução e os FPS."
                                     ))
                                         .size(12.5)
                                         .color(DANGER),
@@ -316,11 +366,19 @@ impl EditorApp {
                             }
                         }
                         None => {
-                            let msg = tr!(
-                                "No hay video para exportar: mostrá una pista de video o agregá un clip.",
-                                "There's no video to export: show a video track or add a clip.",
-                                "Não há vídeo para exportar: mostre uma faixa de vídeo ou adicione um clipe."
-                            );
+                            let msg = if d.quality == Quality::Discord && src.is_some() {
+                                tr!(
+                                    "El video es demasiado largo para 10 MB. Acortalo en el editor o elegí Normal.",
+                                    "The video is too long for 10 MB. Shorten it in the editor or choose Normal.",
+                                    "O vídeo é longo demais para 10 MB. Encurte no editor ou escolha Normal."
+                                )
+                            } else {
+                                tr!(
+                                    "No hay video para exportar: mostrá una pista de video o agregá un clip.",
+                                    "There's no video to export: show a video track or add a clip.",
+                                    "Não há vídeo para exportar: mostre uma faixa de vídeo ou adicione um clipe."
+                                )
+                            };
                             ui.label(RichText::new(msg).color(DANGER));
                         }
                     });
@@ -334,6 +392,7 @@ impl EditorApp {
                     d.height = 0;
                     d.fps = 0;
                     d.quality = Quality::Recommended;
+                    d.discord = discord::Options::default();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ok = plan.is_some() && !d.name.trim().is_empty();
@@ -355,7 +414,7 @@ impl EditorApp {
             return;
         }
         if action == 2 || (enter && plan.is_some() && !d.name.trim().is_empty()) {
-            if let Some(p) = plan {
+            if let Some(p) = self.export_plan(&d) {
                 self.remember_export(&d);
                 self.start_export(&d, &p);
             }
@@ -369,6 +428,7 @@ impl EditorApp {
         self.prefs.export_fps = d.fps;
         self.prefs.export_quality = d.quality;
         self.prefs.export_size_mb = d.size_mb;
+        self.prefs.discord = d.discord.normalized();
         self.prefs.save();
     }
 
@@ -382,12 +442,12 @@ impl EditorApp {
         }
         let edit = self.edit();
         let target = (!plan.original).then_some(media::Target {
-            height: d.height,
-            fps: d.fps,
+            height: if d.quality == Quality::Discord { plan.width.min(plan.height) } else { d.height },
+            fps: if d.quality == Quality::Discord { plan.fps.round() as u32 } else { d.fps },
             bitrate: plan.bitrate,
             constant: plan.constant,
         });
-        let opts = media::ExportOpts { bitrate: plan.bitrate, target };
+        let opts = media::ExportOpts { bitrate: plan.bitrate, target, discord: d.quality == Quality::Discord };
         let progress = Arc::new(Progress::new());
         {
             let (p, out, ctx) = (progress.clone(), out.clone(), self.ctx.clone());

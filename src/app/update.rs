@@ -361,3 +361,19 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
         Ok(body)
     }
 }
+
+#[cfg(all(test, feature = "devtools"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_use_only_the_personal_fork() {
+        assert_eq!(REPO, "GnzaDev/clippy");
+    }
+
+    #[test]
+    fn update_state_is_separate_from_upstream() {
+        assert_eq!(state_file(), app_dir().join("update-gnzadev.json"));
+        assert_ne!(state_file(), app_dir().join("update.json"));
+    }
+}

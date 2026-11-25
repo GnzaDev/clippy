@@ -20,6 +20,8 @@ pub(super) struct Prefs {
     pub(super) export_fps: u32,
     pub(super) export_quality: Quality,
     pub(super) export_size_mb: u32,
+    /// Opciones de Discord independientes de la exportación normal.
+    pub(super) discord: super::discord::Options,
     /// Tamaño de los paneles (puntos), como los dejó el usuario arrastrando sus bordes.
     pub(super) library_w: f32,
     pub(super) props_w: f32,
@@ -38,6 +40,7 @@ impl Default for Prefs {
             export_fps: 0,
             export_quality: Quality::Recommended,
             export_size_mb: 25,
+            discord: super::discord::Options::default(),
             library_w: 320.0,
             props_w: 290.0,
             timeline_h: 268.0,
@@ -73,5 +76,28 @@ impl Prefs {
         if std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap_or_default()).is_ok() {
             let _ = std::fs::rename(&tmp, path());
         }
+    }
+}
+
+#[cfg(all(test, feature = "devtools"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_preferences_keep_normal_export_settings() {
+        let p: Prefs = serde_json::from_str(r#"{"export_height":1080,"export_fps":30,"export_quality":"alta"}"#).unwrap();
+        assert_eq!((p.export_height, p.export_fps, p.export_quality), (1080, 30, Quality::High));
+        assert_eq!(p.discord, super::super::discord::Options::default());
+    }
+
+    #[test]
+    fn discord_preferences_round_trip_independently() {
+        let p = Prefs {
+            export_height: 720, export_fps: 30,
+            discord: super::super::discord::Options { height: 1080, fps: 60 },
+            ..Prefs::default()
+        };
+        let loaded: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(loaded, p);
     }
 }

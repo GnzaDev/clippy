@@ -548,6 +548,8 @@ pub struct ExportOpts {
     pub bitrate: u32,
     /// Formato elegido por el usuario. Si está, siempre se renderiza con estos valores.
     pub target: Option<Target>,
+    /// Comprueba el límite de Discord antes de publicar la copia terminada.
+    pub discord: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -599,6 +601,7 @@ pub fn export(edit: &Edit, out: &Path, opts: &ExportOpts, prog: &Progress) -> Re
         let mut keys = HashMap::new();
         let copy = edit.copy_parts(size).filter(|parts| {
             opts.target.is_none()
+                && !opts.discord
                 && parts.iter().all(|c| probes[&c.path].same_format(info))
                 && parts.iter().all(|c| on_keyframe(keys.entry(&c.path).or_insert_with(|| keyframes(&c.path).unwrap_or_default()), c.src_in))
         });
@@ -620,16 +623,41 @@ pub fn export(edit: &Edit, out: &Path, opts: &ExportOpts, prog: &Progress) -> Re
         // Todo en la GPU; si esa placa o ese archivo no se dejan, se decodifica por CPU (con devtools,
         // CLIPPY_CPU=1 fuerza ese camino para probarlo).
         let gpu = d3d_manager().ok().filter(|_| !cfg!(feature = "devtools") || std::env::var_os("CLIPPY_CPU").is_none());
-        match gpu {
-            Some(m) => export_reencode(&edit, &probes, &tmp, opts, prog, Some(&m)).or_else(|e| {
-                prog.check()?;
-                crate::log::log(&format!("exportar: por GPU no se pudo ({e:?}), se decodifica por CPU"));
-                let _ = std::fs::remove_file(&tmp);
-                export_reencode(&edit, &probes, &tmp, opts, prog, None)
-            }),
-            None => export_reencode(&edit, &probes, &tmp, opts, prog, None),
-        }?;
-        Ok(why.to_string())
+        let mut attempt = ExportOpts { bitrate: opts.bitrate, target: opts.target, discord: opts.discord };
+        for retry in 0..3 {
+            prog.check()?;
+            prog.set(0.0);
+            match gpu.as_ref() {
+                Some(m) => export_reencode(&edit, &probes, &tmp, &attempt, prog, Some(m)).or_else(|e| {
+                    prog.check()?;
+                    crate::log::log(&format!("exportar: por GPU no se pudo ({e:?}), se decodifica por CPU"));
+                    let _ = std::fs::remove_file(&tmp);
+                    export_reencode(&edit, &probes, &tmp, &attempt, prog, None)
+                }),
+                None => export_reencode(&edit, &probes, &tmp, &attempt, prog, None),
+            }?;
+            prog.check()?;
+            let bytes = std::fs::metadata(&tmp)?.len();
+            if !opts.discord || bytes <= super::discord::MAX_BYTES {
+                return Ok(why.to_string());
+            }
+            if retry < 2 {
+                if let Some(target) = attempt.target.as_mut() {
+                    if let Some(bitrate) = super::discord::retry_bitrate(target.bitrate, bytes) {
+                        crate::log::log(&format!("Discord: {bytes} bytes, se reintenta a {bitrate} bits/s"));
+                        target.bitrate = bitrate;
+                        std::fs::remove_file(&tmp)?;
+                        continue;
+                    }
+                }
+            }
+            bail!(tr!(
+                "No se pudo alcanzar el límite de 10 MB. Acortá el video en el editor y probá de nuevo.",
+                "Couldn't meet the 10 MB limit. Shorten the video in the editor and try again.",
+                "Não foi possível atingir o limite de 10 MB. Encurte o vídeo no editor e tente novamente."
+            ));
+        }
+        unreachable!("la exportación termina o falla en el último intento")
     })();
     match r {
         Ok(m) => {
@@ -669,8 +697,12 @@ unsafe fn clone_type(t: &IMFMediaType) -> Result<IMFMediaType> {
 }
 
 /// Agrega a `w` un stream de audio AAC que recibe PCM.
-unsafe fn pcm_stream(w: &IMFSinkWriter) -> Result<u32> {
-    let s = w.AddStream(&aac_type()?)?;
+unsafe fn pcm_stream(w: &IMFSinkWriter, discord: bool) -> Result<u32> {
+    let audio = aac_type()?;
+    if discord {
+        audio.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, super::discord::AUDIO_BITRATE / 8)?;
+    }
+    let s = w.AddStream(&audio)?;
     w.SetInputMediaType(s, &pcm_type()?, None)?;
     Ok(s)
 }
@@ -710,7 +742,7 @@ unsafe fn export_copy(edit: &Edit, parts: &[Clip], info: &Probe, out: &Path, pro
         None => None,
     };
     let mut mix = if plain_audio { None } else { Mixer::new(edit) };
-    let mix_stream = if mix.is_some() { Some(pcm_stream(&w)?) } else { None };
+    let mix_stream = if mix.is_some() { Some(pcm_stream(&w, false)?) } else { None };
     w.BeginWriting()?;
 
     let total: i64 = parts.iter().map(|s| (s.end() - s.start).max(1)).sum();
@@ -1378,7 +1410,7 @@ unsafe fn export_reencode(edit: &Edit, probes: &HashMap<PathBuf, Probe>, out: &P
     }
 
     let mut mix = Mixer::new(edit);
-    let mix_stream = if mix.is_some() { Some(pcm_stream(&w)?) } else { None };
+    let mix_stream = if mix.is_some() { Some(pcm_stream(&w, opts.discord)?) } else { None };
     w.BeginWriting()?;
 
     // El video sale a cuadros fijos.

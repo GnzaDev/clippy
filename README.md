@@ -5,9 +5,11 @@ Grabador de repeticiones instantáneas para Windows, ultraliviano: graba siempre
 (DXGI Desktop Duplication → D3D11 NV12 → encoder H.264 por hardware de Media Foundation). Si la placa no
 tiene encoder de video, usa el H.264 de Windows por procesador, hasta 1080p a 30 fps.
 
-Descarga y novedades en [clpy.vercel.app](https://clpy.vercel.app). Las versiones se publican en
-los [Releases](https://github.com/santiremedi/clippy/releases) de este repo, que es donde las busca
-el actualizador automático.
+Este fork personal conserva como base la versión del ZIP `Clippy-carpetas-y-audio.zip`
+(commit `107da13b502cb7945f1e47402620b73cf13530fb`), sin incorporar versiones posteriores del original.
+El actualizador consulta únicamente los [Releases de GnzaDev/clippy](https://github.com/GnzaDev/clippy/releases)
+y guarda su estado en `update-gnzadev.json`, separado de la caché del proyecto original.
+Si el fork todavía no tiene releases publicados, no hay una actualización que descargar; no se usa el original como alternativa.
 
 ## Cambios de este fork
 
@@ -21,6 +23,19 @@ el actualizador automático.
   Si la salida se desconecta, no se captura otra automáticamente: reconectala o elegí otra.
   Tocá `Actualizar` para buscar dispositivos conectados.
 - El actualizador consulta este fork y no reutiliza la caché de actualizaciones del original.
+- **Identificación:** Acerca de muestra «Modificado por gnz» junto a la versión.
+- **Discord:** en el editor, Exportar → Destino → Discord · 10 MB permite elegir **30 o 60 FPS**
+  y resolución **Automática, 1080p, 720p o 480p**. Automática baja la resolución, no los FPS elegidos;
+  nunca amplía el original ni inventa cuadros si la fuente tiene menos FPS. El audio de esta copia usa
+  AAC a 128 kbps; la grabación y la exportación Normal conservan su formato de audio anterior.
+  Comprueba un máximo de 9,5 MB antes de entregar la copia; si se pasa, intenta más compresión hasta
+  tres veces en total. El original y la duración no cambian. Si no alcanza, pide acortar el video.
+  Las opciones de Discord se recuerdan por separado de las de Normal. Más resolución o FPS con el mismo
+  límite de peso no garantizan más calidad: un clip más corto deja más datos para cada cuadro.
+
+Pruebas: `cargo test --locked --features devtools`. El modo `--test-export` admite `CLIPPY_DISCORD=1`,
+`CLIPPY_DISCORD_FPS=30` o `60` y `CLIPPY_DISCORD_HEIGHT=0` (automática), `1080`, `720` o `480`.
+No se implementó doble pasada ni se añadieron codecs o dependencias.
 
 Antes de distribuir un ejecutable modificado hay que elegir nombre e ícono propios, como pide el
 proyecto original. Este fork conserva su licencia GPL-3.0-or-later.
@@ -86,6 +101,7 @@ src/
     timeline.rs    pistas y piezas (video y audio unidos), imán, fundidos, deshacer
     playback.rs    reproducción: un reproductor por pieza que se ve o se oye, capas y fundidos
     export.rs      diálogo y trabajo de exportación
+    discord.rs     presupuesto y formato automático del preset Discord
     panels.rs      barra de arriba y línea de tiempo (pistas, marcadores, clic derecho en un clip)
     browser.rs     panel de la biblioteca: elegir, carpetas, mover y mandar a la Papelera
     inspector.rs   panel del clip: imagen, velocidad y sonido

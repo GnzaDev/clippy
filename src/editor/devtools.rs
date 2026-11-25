@@ -123,7 +123,7 @@ pub fn test_cli(args: &[String]) -> i32 {
                 }
             }
             let cfg = crate::config::load();
-            let target = std::env::var("CLIPPY_TARGET").ok().map(|v| {
+            let mut target = std::env::var("CLIPPY_TARGET").ok().map(|v| {
                 let p: Vec<&str> = v.split(',').collect();
                 media::Target {
                     height: p.first().and_then(|x| x.parse().ok()).unwrap_or(0),
@@ -132,7 +132,22 @@ pub fn test_cli(args: &[String]) -> i32 {
                     constant: p.get(3) == Some(&"c"),
                 }
             });
-            let opts = media::ExportOpts { bitrate: cfg.bitrate_mbps * 1_000_000, target };
+            let discord = std::env::var_os("CLIPPY_DISCORD").is_some();
+            if discord {
+                let options = super::discord::Options {
+                    height: std::env::var("CLIPPY_DISCORD_HEIGHT").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+                    fps: std::env::var("CLIPPY_DISCORD_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60),
+                };
+                let settings = edit.first_video().and_then(|c| media::probe(&c.path).ok()).and_then(|p| {
+                    super::discord::settings(edit.len() as f64 / 1e7, media::canvas_size((p.width, p.height), edit.ratio, 0), p.fps(), options)
+                });
+                let Some(s) = settings else {
+                    println!("ERROR: no hay video o excede la duración admitida para Discord");
+                    return 1;
+                };
+                target = Some(media::Target { height: s.height, fps: s.fps, bitrate: s.bitrate, constant: true });
+            }
+            let opts = media::ExportOpts { bitrate: cfg.bitrate_mbps * 1_000_000, target, discord };
             let t = Instant::now();
             match media::export(&edit, &out, &opts, &Progress::new()) {
                 Ok(m) => {
