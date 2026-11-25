@@ -6,6 +6,7 @@ pub mod clock;
 mod convert;
 mod encoder;
 mod game;
+pub mod live;
 mod mux;
 mod screen;
 pub mod recorder;

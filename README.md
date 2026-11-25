@@ -1,7 +1,8 @@
 # Clippy
 
 Grabador de repeticiones instantáneas para Windows, ultraliviano: graba siempre en segundo plano
-(en RAM) y con una tecla (F9) guarda los últimos segundos como MP4. Todo el video pasa por la GPU
+(en RAM) y con una tecla (F9) guarda los últimos segundos como MP4. Con otra tecla (F10) graba la
+pantalla completa a un archivo aparte, sin límite de duración. Todo el video pasa por la GPU
 (DXGI Desktop Duplication → D3D11 NV12 → encoder H.264 por hardware de Media Foundation). Si la placa no
 tiene encoder de video, usa el H.264 de Windows por procesador, hasta 1080p a 30 fps.
 
@@ -39,6 +40,7 @@ Solo con `--features devtools`:
 | Argumentos | Qué hace |
 | --- | --- |
 | `--test <seg> <carpeta> [game\|desktop\|mic\|juegos\|720\|1080\|1440]` | Graba, guarda un clip y sale (imprime el encoder y el juego detectado; un número elige la resolución del clip). Con la variable `CLIPPY_CPU_ENCODER=1`, codifica con el procesador como en una placa sin encoder. |
+| `--test-record <seg> <carpeta>` | Graba la pantalla completa a un MP4 en vivo y sale (imprime el archivo). |
 | `--test-mic` | Cuánto audio entrega cada micrófono en 3 s. |
 | `--test-download` | Descarga la versión publicada como el botón "Actualizar". |
 | `--test-export`, `--test-frame`, `--test-strip` | Pruebas del editor (ver `src/editor/devtools.rs`). |
@@ -62,6 +64,7 @@ src/
     keys.rs        nombres de teclas Win32
   record/          grabación
     recorder.rs    hilo de grabación: captura -> encoder -> buffer -> guardar
+    live.rs        grabación de pantalla completa: escribe el MP4 en vivo, aparte del replay
     game.rs        qué es "el juego" (ventana en pantalla completa), para video y audio
     capture.rs, convert.rs, encoder.rs, audio.rs, mux.rs, clock.rs
   settings/        ventana principal (mod.rs: estado; pages.rs: páginas)

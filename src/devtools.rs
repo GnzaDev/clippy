@@ -2,6 +2,7 @@
 //!
 //! - `--test <segundos> <carpeta> [game|desktop|mic|juegos|resolución]`: graba, guarda un clip y sale. Con
 //!   `CLIPPY_TEST_ALIGN16=1`, el encoder falla con tamaños que no son múltiplo de 16 (`--test 8 <carpeta> 766`).
+//! - `--test-record <segundos> <carpeta>`: graba la pantalla completa a un MP4 en vivo y sale.
 //! - `--test-mic`: cuánto audio entrega cada micrófono en 3 s.
 //! - `--test-download`: descarga la versión publicada como el botón "Actualizar".
 //! - `--test-export`, `--test-frame`, `--test-strip`, `--test-covers`: ver `editor::devtools`.
@@ -22,6 +23,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
     if let Some(i) = args.iter().position(|a| a == "--test-export" || a == "--test-frame" || a == "--test-strip" || a == "--test-covers") {
         return Some(crate::editor::devtools::test_cli(&args[i..]));
+    }
+    if let Some(i) = at("--test-record") {
+        return Some(test_record(&args[i + 1..]));
     }
     at("--test").map(|i| test_mode(&args[i + 1..]))
 }
@@ -117,6 +121,51 @@ fn test_mode(args: &[String]) -> i32 {
                 return 0;
             }
             Ok(crate::record::recorder::Event::SaveFailed(e)) | Ok(crate::record::recorder::Event::Error(e)) => {
+                println!("ERROR {e}");
+                return 1;
+            }
+            Ok(crate::record::recorder::Event::RecordStarted(p)) => println!("grabando pantalla completa: {}", p.display()),
+            Ok(crate::record::recorder::Event::RecordStopped(p)) => println!("grabación guardada: {}", p.display()),
+            Ok(crate::record::recorder::Event::RecordFailed(e)) => println!("ERROR grabación: {e}"),
+            Err(_) => {}
+        }
+    }
+    println!("ERROR timeout");
+    2
+}
+
+/// `clippy --test-record <segundos> <carpeta>`: empieza a grabar la pantalla completa, espera y termina.
+fn test_record(args: &[String]) -> i32 {
+    let wait: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(6);
+    let dir = args.get(1).map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let mut cfg = crate::config::load();
+    cfg.output_dir = dir;
+    cfg.enabled = true;
+    cfg.sound_on_save = false;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let notify: crate::record::recorder::Notify = Arc::new(move |e| {
+        let _ = tx.send(e);
+    });
+    let rec = crate::record::recorder::Recorder::start(cfg, notify);
+    rec.start_record();
+    std::thread::sleep(Duration::from_secs(wait));
+    rec.stop_record();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(crate::record::recorder::Event::Started(d)) => println!("encoder: {d:?}"),
+            Ok(crate::record::recorder::Event::Game(g)) => println!("juego: {}", g.as_deref().unwrap_or("ninguno")),
+            Ok(crate::record::recorder::Event::RecordStarted(p)) => println!("grabando: {}", p.display()),
+            Ok(crate::record::recorder::Event::RecordStopped(p)) => {
+                println!("OK {}", p.display());
+                return 0;
+            }
+            Ok(crate::record::recorder::Event::RecordFailed(e)) => {
+                println!("ERROR {e}");
+                return 1;
+            }
+            Ok(crate::record::recorder::Event::Saved(_)) | Ok(crate::record::recorder::Event::SaveFailed(_)) => {}
+            Ok(crate::record::recorder::Event::Error(e)) => {
                 println!("ERROR {e}");
                 return 1;
             }

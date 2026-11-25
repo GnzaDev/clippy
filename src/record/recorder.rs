@@ -2,6 +2,7 @@
 //! Se despierta exactamente `fps` veces por segundo con un temporizador de alta resolución.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use super::capture::{Aim, Capture};
 use super::clock::{now_100ns, Timer};
 use super::convert::Converter;
 use super::encoder::{Device, Encoder, Packet};
-use super::{game, mux};
+use super::{game, live, mux};
 use crate::i18n::tr;
 use crate::config::{CaptureMode, Config};
 use crate::log::{file_stamp, log};
@@ -24,6 +25,10 @@ use crate::ui_kit::sound;
 
 pub enum Cmd {
     Save,
+    /// Empezar a grabar la pantalla completa aparte (archivo en vivo).
+    StartRecord,
+    /// Terminar la grabación de pantalla completa.
+    StopRecord,
     /// Cambios que no necesitan reiniciar el video (duración, audio, sonido, carpeta).
     Update(Config),
     Stop,
@@ -37,6 +42,11 @@ pub enum Event {
     Saved(std::path::PathBuf),
     SaveFailed(String),
     Error(String),
+    /// Empezó la grabación de pantalla completa (archivo que se está escribiendo).
+    RecordStarted(std::path::PathBuf),
+    /// Terminó la grabación de pantalla completa.
+    RecordStopped(std::path::PathBuf),
+    RecordFailed(String),
     /// Cambió el juego detectado (nombre del ejecutable sin ".exe").
     Game(Option<String>),
 }
@@ -60,6 +70,14 @@ impl Recorder {
 
     pub fn save(&self) {
         let _ = self.tx.send(Cmd::Save);
+    }
+
+    pub fn start_record(&self) {
+        let _ = self.tx.send(Cmd::StartRecord);
+    }
+
+    pub fn stop_record(&self) {
+        let _ = self.tx.send(Cmd::StopRecord);
     }
 
     pub fn update(&self, cfg: Config) {
@@ -122,6 +140,8 @@ fn thread_main(mut cfg: Config, rx: Receiver<Cmd>, notify: Notify) {
                     Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Ok(Cmd::Update(c)) => cfg = c,
                     Ok(Cmd::Save) => notify(Event::SaveFailed(tr!("Clippy no está grabando en este momento", "Clippy isn't recording right now", "O Clippy não está gravando agora").into())),
+                    Ok(Cmd::StartRecord) => notify(Event::RecordFailed(tr!("Clippy no está grabando en este momento", "Clippy isn't recording right now", "O Clippy não está gravando agora").into())),
+                    Ok(Cmd::StopRecord) => {}
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             }
@@ -240,6 +260,113 @@ fn align16((w, h): (u32, u32)) -> (u32, u32) {
     ((w & !15).max(16), (h & !15).max(16))
 }
 
+/// Margen que se deja entre "ahora" y el audio que se vuelca en vivo (100 ns): lo que la captura de audio
+/// todavía no entregó no se escribe hasta que esté.
+const AUDIO_SAFETY: i64 = 500_000;
+
+/// Cuántos frames (100 ms) de audio se mandan juntos al hilo que escribe el MP4.
+const AUDIO_CHUNK: i64 = 4_800;
+
+/// Pedido de grabación de pantalla completa esperando el primer fotograma clave para arrancar limpio.
+struct PendingRecord {
+    path: PathBuf,
+}
+
+/// Grabación de pantalla completa en curso: el MP4 crece en disco mientras se graba.
+struct LiveRecord {
+    tx: mpsc::Sender<live::Msg>,
+    handle: std::thread::JoinHandle<Result<PathBuf>>,
+    /// Marca (100 ns) del primer fotograma; el audio arranca acá.
+    base: i64,
+    /// Fin (100 ns) del último fotograma entregado, para que el audio no quede más largo que el video.
+    video_end: i64,
+    /// Próximo frame de audio a escribir (índice absoluto desde `t0`).
+    audio_from: i64,
+}
+
+/// Ruta libre en `dir` con la fecha actual (`Clippy_<stamp>.mp4`, con sufijo si ya existe).
+fn clip_path(dir: &Path) -> PathBuf {
+    let stamp = file_stamp();
+    let mut path = dir.join(format!("Clippy_{stamp}.mp4"));
+    let mut i = 2;
+    while path.exists() {
+        path = dir.join(format!("Clippy_{stamp}_{i}.mp4"));
+        i += 1;
+    }
+    path
+}
+
+/// Termina el archivo en vivo y avisa cómo salió.
+fn finish_live(live: LiveRecord, notify: &Notify) {
+    let _ = live.tx.send(live::Msg::Finish);
+    drop(live.tx);
+    match live.handle.join() {
+        Ok(Ok(path)) => notify(Event::RecordStopped(path)),
+        Ok(Err(e)) => {
+            log(&format!("no se pudo terminar la grabación de pantalla: {e:?}"));
+            notify(Event::RecordFailed(e.to_string()));
+        }
+        Err(_) => notify(Event::RecordFailed(
+            tr!("la grabación de pantalla se cortó", "the screen recording crashed", "a gravação de tela travou").into(),
+        )),
+    }
+}
+
+/// Hasta qué frame hay audio disponible: el canal abierto más adelantado manda (los canales abiertos pero
+/// callados no traban la escritura; lo que falte se completa con silencio al mezclar).
+fn audio_available(cfg: &Config, au: &AudioState) -> i64 {
+    let mut end: Option<i64> = None;
+    let mut consider = |on: bool, ch: &Channel| {
+        if on && ch.audio.is_some() {
+            let e = ch.buf.end();
+            end = Some(end.map_or(e, |m| m.max(e)));
+        }
+    };
+    consider(cfg.game_audio, &au.game_ch);
+    consider(cfg.desktop_audio, &au.desktop);
+    consider(cfg.mic_audio, &au.mic);
+    end.unwrap_or(i64::MAX)
+}
+
+/// Mezcla y manda al archivo en vivo el audio hasta el frame `to` (absoluto).
+fn live_audio(live: &mut LiveRecord, cfg: &Config, au: &AudioState, to: i64) {
+    if !cfg.audio_on() {
+        return;
+    }
+    let base = frames_at(live.base);
+    while live.audio_from < to {
+        let chunk_to = (live.audio_from + AUDIO_CHUNK).min(to);
+        let pcm = mixed_audio(cfg, au, live.audio_from, chunk_to);
+        let at = live.audio_from - base;
+        let _ = live.tx.send(live::Msg::Audio { pcm, at });
+        live.audio_from = chunk_to;
+    }
+}
+
+/// Entrega los paquetes nuevos al archivo en vivo. Si había un pedido esperando, arranca en el primer
+/// fotograma clave (IDR) para que el MP4 empiece limpio y descarta lo anterior.
+fn feed_live(pending: &mut Option<PendingRecord>, live: &mut Option<LiveRecord>, out: &[Packet], enc: &Encoder, cfg: &Config, frame_dur: i64, notify: &Notify) {
+    for p in out {
+        if let Some(l) = live.as_mut() {
+            l.video_end = p.pts + frame_dur;
+            let _ = l.tx.send(live::Msg::Video { data: p.data.clone(), pts: p.pts, key: p.key });
+            continue;
+        }
+        let Some(pd) = pending.as_ref() else { continue };
+        let Some(video_type) = (p.key).then(|| enc.type_blob()).flatten() else { continue };
+        let base = p.pts;
+        let path = pd.path.clone();
+        let (tx, handle) = live::spawn(path.clone(), video_type, base, frame_dur, cfg.audio_on());
+        log(&format!("grabación de pantalla completa: {}", path.display()));
+        notify(Event::RecordStarted(path));
+        *live = Some(LiveRecord { tx, handle, base, video_end: base + frame_dur, audio_from: frames_at(base) });
+        *pending = None;
+        if let Some(l) = live.as_ref() {
+            let _ = l.tx.send(live::Msg::Video { data: p.data.clone(), pts: p.pts, key: p.key });
+        }
+    }
+}
+
 /// `restarted`: el monitor del juego que pidió reiniciar (ya se grabó a su resolución; no se vuelve a pedir).
 /// `failing`: el error que se avisó; se olvida al volver a grabar.
 /// `align`: grabar a un tamaño múltiplo de 16. `untested`: el tamaño del video mientras el encoder todavía no
@@ -302,16 +429,43 @@ fn session(
     let mut next_frame = 0i64;
     let mut packets: VecDeque<Packet> = VecDeque::new();
     let mut out = Vec::new();
+    let mut pending: Option<PendingRecord> = None;
+    let mut live: Option<LiveRecord> = None;
 
     loop {
         loop {
             match rx.try_recv() {
-                Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => return Ok(End::Stop),
+                Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => {
+                    if let Some(mut l) = live.take() {
+                        let now = now_100ns() - t0;
+                        let to = frames_at(now).min(frames_at(l.video_end));
+                        live_audio(&mut l, cfg, &au, to);
+                        finish_live(l, notify);
+                    }
+                    return Ok(End::Stop);
+                }
                 Ok(Cmd::Save) => {
                     let now = now_100ns() - t0;
                     if save_clip(cfg, &packets, &enc, &au, now, frame_dur, notify) && cfg.sound_on_save {
                         sound::play_saved();
                         au.masks.push((now, now + sound::SAVED_LEN + SOUND_LATENCY));
+                    }
+                }
+                Ok(Cmd::StartRecord) => {
+                    if live.is_none() && pending.is_none() {
+                        pending = Some(PendingRecord { path: clip_path(&cfg.output_dir) });
+                    }
+                }
+                Ok(Cmd::StopRecord) => {
+                    if let Some(mut l) = live.take() {
+                        let now = now_100ns() - t0;
+                        let to = frames_at(now).min(frames_at(l.video_end));
+                        live_audio(&mut l, cfg, &au, to);
+                        finish_live(l, notify);
+                    } else if pending.take().is_some() {
+                        notify(Event::RecordFailed(
+                            tr!("la grabación no llegó a empezar", "the recording didn't start", "a gravação não chegou a começar").into(),
+                        ));
                     }
                 }
                 Ok(Cmd::Update(c)) => {
@@ -337,6 +491,11 @@ fn session(
             game_monitor = gm;
             if let Some(m) = gm.or_else(game::active_monitor) {
                 if let Aim::Restart = cap.aim(m, native) {
+                    if let Some(mut l) = live.take() {
+                        let to = frames_at(now).min(frames_at(l.video_end));
+                        live_audio(&mut l, cfg, &au, to);
+                        finish_live(l, notify);
+                    }
                     return Ok(End::Restart(m));
                 }
             }
@@ -353,7 +512,13 @@ fn session(
         au.desktop.poll(t0);
         au.mic.poll(t0);
 
+        if let Some(l) = live.as_mut() {
+            let to = frames_at(now - AUDIO_SAFETY).min(audio_available(cfg, &au));
+            live_audio(l, cfg, &au, to);
+        }
+
         enc.poll(&mut out)?;
+        feed_live(&mut pending, &mut live, &out, &enc, cfg, frame_dur, notify);
         packets.extend(out.drain(..));
         if !packets.is_empty() {
             *untested = None;
@@ -361,7 +526,7 @@ fn session(
 
         if now >= next_frame {
             let pts = (now / frame_dur) * frame_dur;
-            let visible = cfg.capture_mode == CaptureMode::Screen || au.game.visible();
+            let visible = live.is_some() || pending.is_some() || cfg.capture_mode == CaptureMode::Screen || au.game.visible();
             if let Some(c) = conv.as_mut() {
                 // Solo convertir si el encoder pidió otra imagen; si está ocupado se salta un cuadro.
                 if enc.pending_input > 0 {
@@ -476,14 +641,7 @@ fn save_clip(cfg: &Config, packets: &VecDeque<Packet>, enc: &Encoder, au: &Audio
         }
     }
 
-    let dir = cfg.output_dir.clone();
-    let stamp = file_stamp();
-    let mut path = dir.join(format!("Clippy_{stamp}.mp4"));
-    let mut i = 2;
-    while path.exists() {
-        path = dir.join(format!("Clippy_{stamp}_{i}.mp4"));
-        i += 1;
-    }
+    let path = clip_path(&cfg.output_dir);
     let job = mux::Job { path, video_type, packets: pk, base, frame_dur, audio };
     let notify = notify.clone();
     std::thread::spawn(move || match mux::write(job) {

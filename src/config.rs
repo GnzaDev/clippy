@@ -88,6 +88,9 @@ pub struct Config {
     /// Atajo global para abrir la carpeta de clips (vk 0 = sin asignar).
     pub folder_vk: u32,
     pub folder_mods: u32,
+    /// Atajo global para grabar/detener la pantalla completa (vk 0 = sin asignar).
+    pub record_vk: u32,
+    pub record_mods: u32,
     /// Idioma de la interfaz ("auto" = el de Windows).
     pub language: Language,
 }
@@ -96,14 +99,20 @@ pub struct Config {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GlobalAction {
     SaveClip,
+    RecordScreen,
     ToggleRecording,
     OpenEditor,
     OpenFolder,
 }
 
 impl GlobalAction {
-    pub const ALL: [GlobalAction; 4] =
-        [GlobalAction::SaveClip, GlobalAction::ToggleRecording, GlobalAction::OpenEditor, GlobalAction::OpenFolder];
+    pub const ALL: [GlobalAction; 5] = [
+        GlobalAction::SaveClip,
+        GlobalAction::RecordScreen,
+        GlobalAction::ToggleRecording,
+        GlobalAction::OpenEditor,
+        GlobalAction::OpenFolder,
+    ];
 
     /// Id para RegisterHotKey / WM_HOTKEY.
     pub fn id(self) -> i32 {
@@ -117,6 +126,7 @@ impl GlobalAction {
     pub fn label(self) -> &'static str {
         match self {
             GlobalAction::SaveClip => tr!("Guardar clip", "Save clip", "Salvar clipe"),
+            GlobalAction::RecordScreen => tr!("Grabar pantalla completa", "Record full screen", "Gravar tela inteira"),
             GlobalAction::ToggleRecording => tr!("Pausar / reanudar grabación", "Pause / resume recording", "Pausar / retomar gravação"),
             GlobalAction::OpenEditor => tr!("Abrir el editor", "Open the editor", "Abrir o editor"),
             GlobalAction::OpenFolder => tr!("Abrir la carpeta de clips", "Open the clips folder", "Abrir a pasta de clipes"),
@@ -150,6 +160,8 @@ impl Default for Config {
             editor_mods: 0,
             folder_vk: 0,
             folder_mods: 0,
+            record_vk: 0x79, // F10
+            record_mods: 0,
             language: Language::Auto,
         }
     }
@@ -219,6 +231,7 @@ impl Config {
     pub fn hotkey(&self, a: GlobalAction) -> (u32, u32) {
         match a {
             GlobalAction::SaveClip => (self.hotkey_vk, self.hotkey_mods),
+            GlobalAction::RecordScreen => (self.record_vk, self.record_mods),
             GlobalAction::ToggleRecording => (self.toggle_vk, self.toggle_mods),
             GlobalAction::OpenEditor => (self.editor_vk, self.editor_mods),
             GlobalAction::OpenFolder => (self.folder_vk, self.folder_mods),
@@ -247,6 +260,7 @@ impl Config {
     pub fn hotkey_mut(&mut self, a: GlobalAction) -> (&mut u32, &mut u32) {
         match a {
             GlobalAction::SaveClip => (&mut self.hotkey_vk, &mut self.hotkey_mods),
+            GlobalAction::RecordScreen => (&mut self.record_vk, &mut self.record_mods),
             GlobalAction::ToggleRecording => (&mut self.toggle_vk, &mut self.toggle_mods),
             GlobalAction::OpenEditor => (&mut self.editor_vk, &mut self.editor_mods),
             GlobalAction::OpenFolder => (&mut self.folder_vk, &mut self.folder_mods),
