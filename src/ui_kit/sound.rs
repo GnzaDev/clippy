@@ -14,6 +14,8 @@ pub const SAVED_LEN: i64 = ((SAVED_NOTES[0].1 + SAVED_NOTES[1].1) * 1e7) as i64;
 static SAVED: OnceLock<Vec<u8>> = OnceLock::new();
 static PAUSED: OnceLock<Vec<u8>> = OnceLock::new();
 static RESUMED: OnceLock<Vec<u8>> = OnceLock::new();
+static REC_START: OnceLock<Vec<u8>> = OnceLock::new();
+static REC_STOP: OnceLock<Vec<u8>> = OnceLock::new();
 
 fn play(w: &'static [u8]) {
     unsafe {
@@ -33,6 +35,16 @@ pub fn play_paused() {
 /// Grabación reanudada: dos notas ascendentes graves (Do5 -> Sol5).
 pub fn play_resumed() {
     play(RESUMED.get_or_init(|| make(&[(523.25, 0.08), (784.0, 0.16)])));
+}
+
+/// Empezó la grabación de pantalla completa: tres notas ascendentes (La5 -> Re6 -> La6).
+pub fn play_record_started() {
+    play(REC_START.get_or_init(|| make(&[(880.0, 0.06), (1174.66, 0.06), (1760.0, 0.10)])));
+}
+
+/// Terminó la grabación de pantalla completa: tres notas descendentes (La6 -> Re6 -> La5).
+pub fn play_record_stopped() {
+    play(REC_STOP.get_or_init(|| make(&[(1760.0, 0.06), (1174.66, 0.06), (880.0, 0.12)])));
 }
 
 fn make(notes: &[(f32, f32)]) -> Vec<u8> {

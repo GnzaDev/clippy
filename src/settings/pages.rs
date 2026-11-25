@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Layout, Margin, RichText};
 
 use crate::app::autostart;
 use crate::app::keys::hotkey_name;
-use crate::app::mode::Mode;
+use crate::app::mode::{post_tray, Mode, WM_RECORD};
 use crate::app::update;
 use crate::config::{CaptureMode, GlobalAction, MAX_MBPS, MAX_SECONDS, MIN_MBPS, MIN_SECONDS, RESOLUTIONS};
 use crate::i18n::{tr, trf, Lang, Language};
@@ -114,6 +114,7 @@ impl SettingsApp {
 
     pub(super) fn home_page(&mut self, ui: &mut egui::Ui) {
         page_title(ui, tr!("Inicio", "Home", "Início"), tr!("Cómo se graban tus clips.", "How your clips are recorded.", "Como seus clipes são gravados."));
+        self.screen_record_section(ui);
         // Lo primero que se busca: con qué tecla se guarda un clip. Va arriba y se cambia ahí mismo.
         self.clip_key_hero(ui);
         ui.add_space(12.0);
@@ -297,6 +298,49 @@ impl SettingsApp {
                 ),
             );
         }
+    }
+
+    /// Grabar la pantalla completa a un archivo aparte (solo con la grabadora andando).
+    fn screen_record_section(&mut self, ui: &mut egui::Ui) {
+        if !(self.main_running && self.cfg.enabled) {
+            return;
+        }
+        let (vk, mods) = self.cfg.hotkey(GlobalAction::RecordScreen);
+        let key = if vk == 0 { String::new() } else { hotkey_name(vk, mods) };
+        let recording = self.recorder.recording;
+        let hint_text: String = if recording {
+            tr!(
+                "Se está guardando todo lo que se ve en el monitor, aparte de los clips.",
+                "Everything on the monitor is being saved, separately from clips.",
+                "Tudo o que aparece no monitor está sendo salvo, separado dos clipes."
+            )
+            .into()
+        } else if key.is_empty() {
+            tr!(
+                "Graba todo lo que se ve en el monitor a un MP4 aparte, sin límite de duración.",
+                "Records everything on the monitor to a separate MP4, with no time limit.",
+                "Grava tudo o que aparece no monitor em um MP4 separado, sem limite de duração."
+            )
+            .into()
+        } else {
+            trf!(
+                "Graba todo lo que se ve en el monitor a un MP4 aparte, sin límite de duración. {key} prende y apaga.",
+                "Records everything on the monitor to a separate MP4, with no time limit. {key} turns it on and off.",
+                "Grava tudo o que aparece no monitor em um MP4 separado, sem limite de duração. {key} liga e desliga."
+            )
+        };
+        section(ui, tr!("Pantalla completa", "Full screen", "Tela inteira"), |ui| {
+            let (label, kind) = if recording {
+                (tr!("Terminar grabación", "Stop recording", "Encerrar gravação"), Kind::Danger)
+            } else {
+                (tr!("Grabar pantalla completa", "Record full screen", "Gravar tela inteira"), Kind::Secondary)
+            };
+            if wide_button(ui, label, kind, 36.0).clicked() {
+                post_tray(WM_RECORD, 0);
+            }
+            hint(ui, LABEL_W + 8.0, hint_text);
+        });
+        ui.add_space(18.0);
     }
 
     fn recording_section(&mut self, ui: &mut egui::Ui) {

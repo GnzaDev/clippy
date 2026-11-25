@@ -15,6 +15,9 @@ pub struct Status {
     pub device: Option<Device>,
     /// Por qué no puede grabar (se reintenta solo).
     pub error: Option<String>,
+    /// Se está grabando la pantalla completa a un archivo (aparte del replay).
+    #[serde(default)]
+    pub recording: bool,
 }
 
 fn file() -> PathBuf {

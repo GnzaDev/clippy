@@ -143,6 +143,8 @@ pub const WM_REC_EVENT: u32 = WM_APP + 3;
 pub const WM_HOTKEY_SUSPEND: u32 = WM_APP + 5;
 /// Hay una versión nueva.
 pub const WM_UPDATE: u32 = WM_APP + 6;
+/// El proceso de ajustes pide empezar o terminar la grabación de pantalla completa.
+pub const WM_RECORD: u32 = WM_APP + 7;
 
 /// ¿Está abierta la grabadora? (aunque su ventana todavía no exista).
 pub fn tray_running() -> bool {

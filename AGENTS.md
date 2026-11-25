@@ -104,7 +104,8 @@ No hay tests automáticos. Varios agentes prueban a la vez, cada uno en su workt
 corre aislada y sin ventanas:
 
 - **Grabación**: `--test` con `APPDATA` apuntando a una carpeta propia. Así el `clippy.log` y el
-  `config.json` (los de fábrica) son solo de esa corrida.
+  `config.json` (los de fábrica) son solo de esa corrida. Para la grabación de pantalla completa,
+  `--test-record <seg> <carpeta>` (escribe el MP4 en vivo y sale).
 - **Editor**: `--test-export`, `--test-frame`, `--test-strip`, `--test-covers` (ver `editor/devtools.rs`).
 - **De a uno por vez**, porque tocan cosas de toda la PC: `--settings` y `--editor` (candado de instancia
   única y título de ventana: chocan con otro agente o con el Clippy del usuario), `CLIPPY_TEST_MODE` (cambia

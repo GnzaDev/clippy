@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::autostart;
 use super::keys::hotkey_name;
 use super::status::{self, Status};
-use super::mode::{Mode, Window, TRAY_CLASS, TRAY_MUTEX, WM_HOTKEY_SUSPEND, WM_REC_EVENT, WM_RELOAD, WM_TRAY, WM_UPDATE};
+use super::mode::{Mode, Window, TRAY_CLASS, TRAY_MUTEX, WM_HOTKEY_SUSPEND, WM_REC_EVENT, WM_RECORD, WM_RELOAD, WM_TRAY, WM_UPDATE};
 use super::update;
 use crate::config::{self, Config, GlobalAction};
 use crate::i18n::{tr, trf};
@@ -33,6 +33,7 @@ const ID_FOLDER: usize = 13;
 const ID_EXIT: usize = 14;
 const ID_EDITOR: usize = 15;
 const ID_MIC: usize = 16;
+const ID_RECORD: usize = 17;
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 
 static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
@@ -209,8 +210,8 @@ impl App {
         let mut failed = Vec::new();
         for a in GlobalAction::ALL {
             let (vk, mods) = self.cfg.hotkey(a);
-            // Guardar clip solo mientras graba; los demás, siempre.
-            if vk == 0 || (a == GlobalAction::SaveClip && !self.cfg.enabled) {
+            // Guardar clip y grabar pantalla completa solo mientras graba; los demás, siempre.
+            if vk == 0 || (matches!(a, GlobalAction::SaveClip | GlobalAction::RecordScreen) && !self.cfg.enabled) {
                 continue;
             }
             let ok = unsafe { RegisterHotKey(self.hwnd, a.id(), HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk).is_ok() };
@@ -226,6 +227,19 @@ impl App {
             return trf!("Clippy · error: {e}", "Clippy · error: {e}", "Clippy · erro: {e}");
         }
         if self.cfg.enabled {
+            if self.status.recording {
+                let (vk, mods) = self.cfg.hotkey(GlobalAction::RecordScreen);
+                let key = if vk == 0 { String::new() } else { hotkey_name(vk, mods) };
+                return if key.is_empty() {
+                    tr!("Clippy · grabando pantalla completa", "Clippy · recording full screen", "Clippy · gravando tela inteira").into()
+                } else {
+                    trf!(
+                        "Clippy · grabando pantalla completa · {key} termina",
+                        "Clippy · recording full screen · {key} stops",
+                        "Clippy · gravando tela inteira · {key} encerra"
+                    )
+                };
+            }
             let (key, secs) = (hotkey_name(self.cfg.hotkey_vk, self.cfg.hotkey_mods), fmt_secs(self.cfg.seconds));
             let mut t = trf!("Clippy · grabando · {key} guarda {secs}", "Clippy · recording · {key} saves {secs}", "Clippy · gravando · {key} salva {secs}");
             if let Some(g) = &self.game {
@@ -281,6 +295,39 @@ impl App {
         self.apply(c, false);
     }
 
+    /// Prende o apaga la grabación de pantalla completa (el archivo en vivo, aparte del replay).
+    fn toggle_record(&mut self) {
+        if !self.cfg.enabled || self.rec.is_none() {
+            self.balloon(
+                tr!("Grabadora en pausa", "Recorder paused", "Gravador pausado"),
+                tr!(
+                    "Reanudá la grabadora para grabar la pantalla completa.",
+                    "Resume the recorder to record your full screen.",
+                    "Retome o gravador para gravar a tela inteira."
+                ),
+                true,
+            );
+            return;
+        }
+        let on = !self.status.recording;
+        if let Some(r) = &self.rec {
+            if on {
+                r.start_record();
+            } else {
+                r.stop_record();
+            }
+        }
+        self.set_recording(on);
+    }
+
+    /// Refleja el estado de la grabación de pantalla completa en recorder.json y en el ícono.
+    fn set_recording(&mut self, on: bool) {
+        let mut s = self.status.clone();
+        s.recording = on;
+        self.set_status(s);
+        self.tray(NIM_MODIFY);
+    }
+
     /// Cambia el estado y, si es otro, lo deja escrito para la ventana principal.
     fn set_status(&mut self, s: Status) {
         if s != self.status {
@@ -292,7 +339,10 @@ impl App {
     fn handle_event(&mut self, ev: Event) {
         match ev {
             Event::Started(d) => {
-                self.set_status(Status { device: Some(d), error: None });
+                let mut s = self.status.clone();
+                s.device = Some(d);
+                s.error = None;
+                self.set_status(s);
                 self.tray(NIM_MODIFY);
             }
             Event::Game(g) => {
@@ -301,10 +351,39 @@ impl App {
             }
             Event::Saved(_) => {} // el sonido lo reproduce la grabadora al instante
             Event::SaveFailed(e) => self.balloon(tr!("No se pudo guardar el clip", "Couldn't save the clip", "Não foi possível salvar o clipe"), &e, true),
+            Event::RecordStarted(_) => {
+                self.set_recording(true);
+                sound::play_record_started();
+            }
+            Event::RecordStopped(p) => {
+                self.set_recording(false);
+                sound::play_record_stopped();
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+                self.balloon(
+                    tr!("Grabación guardada", "Recording saved", "Gravação salva"),
+                    &trf!(
+                        "{name} quedó en la carpeta de clips.",
+                        "{name} is in your clips folder.",
+                        "{name} está na pasta de clipes."
+                    ),
+                    false,
+                );
+            }
+            Event::RecordFailed(e) => {
+                self.set_recording(false);
+                self.balloon(
+                    tr!("No se pudo grabar la pantalla", "Couldn't record the screen", "Não foi possível gravar a tela"),
+                    &e,
+                    true,
+                );
+            }
             Event::Error(e) => {
                 // El globo sale al pasar de grabar a error, no si cambia el motivo mientras se reintenta.
                 let new = self.status.error.is_none();
-                self.set_status(Status { device: None, error: Some(e.clone()) });
+                let mut s = self.status.clone();
+                s.device = None;
+                s.error = Some(e.clone());
+                self.set_status(s);
                 self.tray(NIM_MODIFY);
                 if new {
                     self.balloon(
@@ -345,7 +424,11 @@ fn open_editor() {
 }
 
 fn show_menu(hwnd: HWND) {
-    let Some((enabled, key)) = with_app(|a| (a.cfg.enabled, hotkey_name(a.cfg.hotkey_vk, a.cfg.hotkey_mods))) else {
+    let Some((enabled, key, recording, rkey)) = with_app(|a| {
+        let (rvk, rmods) = a.cfg.hotkey(GlobalAction::RecordScreen);
+        let rkey = if rvk == 0 { String::new() } else { hotkey_name(rvk, rmods) };
+        (a.cfg.enabled, hotkey_name(a.cfg.hotkey_vk, a.cfg.hotkey_mods), a.status.recording, rkey)
+    }) else {
         return;
     };
     unsafe {
@@ -357,6 +440,19 @@ fn show_menu(hwnd: HWND) {
         let save_label = HSTRING::from(trf!("Guardar clip ahora\t{key}", "Save clip now\t{key}", "Salvar clipe agora\t{key}"));
         let save_flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
         let _ = AppendMenuW(menu, save_flags, ID_SAVE, &save_label);
+        let rec_label = if recording {
+            if rkey.is_empty() {
+                tr!("Terminar grabación de pantalla", "Stop screen recording", "Encerrar gravação de tela").to_string()
+            } else {
+                trf!("Terminar grabación de pantalla\t{rkey}", "Stop screen recording\t{rkey}", "Encerrar gravação de tela\t{rkey}")
+            }
+        } else if rkey.is_empty() {
+            tr!("Grabar pantalla completa", "Record full screen", "Gravar tela inteira").to_string()
+        } else {
+            trf!("Grabar pantalla completa\t{rkey}", "Record full screen\t{rkey}", "Gravar tela inteira\t{rkey}")
+        };
+        let rec_flags = if enabled { MF_STRING | if recording { MF_CHECKED } else { MF_UNCHECKED } } else { MF_STRING | MF_GRAYED };
+        let _ = AppendMenuW(menu, rec_flags, ID_RECORD, &HSTRING::from(rec_label));
         let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, &item(tr!("Abrir carpeta de clips", "Open clips folder", "Abrir pasta de clipes")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let check = if enabled { MF_CHECKED } else { MF_UNCHECKED };
@@ -384,6 +480,9 @@ fn run_command(id: usize) {
         }
         ID_SAVE => {
             with_app(|a| a.save_clip());
+        }
+        ID_RECORD => {
+            with_app(|a| a.toggle_record());
         }
         ID_SETTINGS => open_settings(),
         ID_EDITOR => open_editor(),
@@ -424,6 +523,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(GlobalAction::SaveClip) => {
                     with_app(|a| a.save_clip());
                 }
+                Some(GlobalAction::RecordScreen) => {
+                    with_app(|a| a.toggle_record());
+                }
                 Some(GlobalAction::ToggleRecording) => {
                     // Desde el juego no se ve la bandeja: avisar con un sonido.
                     with_app(|a| {
@@ -455,6 +557,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     )
                 });
             }
+            LRESULT(0)
+        }
+        WM_RECORD => {
+            with_app(|a| a.toggle_record());
             LRESULT(0)
         }
         WM_RELOAD => {
