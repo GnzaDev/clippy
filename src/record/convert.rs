@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 use super::capture::Frame;
+use super::cursor::{self, Cursor, Shape, Rect};
+use crate::log::log;
 
 /// Lo máximo que se espera a que la GPU termine de convertir una imagen.
 const CONVERT_WAIT: Duration = Duration::from_millis(50);
@@ -19,13 +21,24 @@ const CONVERT_WAIT: Duration = Duration::from_millis(50);
 pub struct Converter {
     /// La imagen que convierte (si `Capture` cambia de textura, hace falta otro `Converter`).
     src: ID3D11Texture2D,
+    /// Copia de `src` con el cursor dibujado. La captura queda siempre limpia.
+    dst: ID3D11Texture2D,
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    /// Rotación que aplica el procesador de video: 0, 1 (90°), 2 (180°) o 3 (270°).
+    quarter: u8,
+    /// Textura chica para leer y escribir solo la zona del cursor.
+    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Ya se avisó en el log que no se pudo dibujar el cursor.
+    cursor_failed: bool,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     /// Avisa cuándo la GPU terminó la conversión.
     done: ID3D11Query,
     vctx: ID3D11VideoContext,
     vp: ID3D11VideoProcessor,
-    input: ID3D11VideoProcessorInputView,
+    input_clean: ID3D11VideoProcessorInputView,
+    input_cursor: ID3D11VideoProcessorInputView,
     pool: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     next: usize,
     black: ID3D11Texture2D,
@@ -69,8 +82,28 @@ impl Converter {
                     Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
                 },
             };
-            let mut input = None;
-            vdev.CreateVideoProcessorInputView(src, &en, &ivd, Some(&mut input))?;
+            let mut input_clean = None;
+            vdev.CreateVideoProcessorInputView(src, &en, &ivd, Some(&mut input_clean))?;
+
+            let dst = {
+                let dd = D3D11_TEXTURE2D_DESC {
+                    Width: sd.Width,
+                    Height: sd.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: sd.Format,
+                    SampleDesc: sd.SampleDesc,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut t = None;
+                device.CreateTexture2D(&dd, None, Some(&mut t))?;
+                t.unwrap()
+            };
+            let mut input_cursor = None;
+            vdev.CreateVideoProcessorInputView(&dst, &en, &ivd, Some(&mut input_cursor))?;
 
             let ovd = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
@@ -154,11 +187,23 @@ impl Converter {
 
             Ok(Self {
                 src: src.clone(),
+                dst,
+                size: (sd.Width, sd.Height),
+                format: sd.Format,
+                quarter: (frame.rotation.0 - 1).max(0) as u8,
+                staging: None,
+                cursor_failed: false,
                 device: device.clone(),
                 context: context.clone(),
                 done: done.unwrap(),
                 vctx,
-                vp, input: input.unwrap(), pool, next: 0, black: black.unwrap() })
+                vp,
+                input_clean: input_clean.unwrap(),
+                input_cursor: input_cursor.unwrap(),
+                pool,
+                next: 0,
+                black: black.unwrap(),
+            })
         }
     }
 
@@ -172,13 +217,15 @@ impl Converter {
 
     /// Convierte la imagen actual a una textura NV12 del pool y la devuelve, ya escrita: hay encoders
     /// (sospecha con AMD) que la leen sin esperar a la conversión y graban cuadros vacíos (verdes).
-    pub fn convert(&mut self) -> Result<ID3D11Texture2D> {
+    pub fn convert(&mut self, cursor: &Cursor) -> Result<ID3D11Texture2D> {
+        let drew = self.draw_cursor(cursor);
+        let input = if drew { &self.input_cursor } else { &self.input_clean };
         let (tex, view) = &self.pool[self.next];
         self.next = (self.next + 1) % self.pool.len();
         unsafe {
             let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
+                pInputSurface: ManuallyDrop::new(Some(input.clone())),
                 ..Default::default()
             }];
             let r = self.vctx.VideoProcessorBlt(&self.vp, view, 0, &streams);
@@ -196,6 +243,87 @@ impl Converter {
             }
         }
         Ok(tex.clone())
+    }
+
+    /// Dibuja el cursor sobre una copia de la imagen. Devuelve si hay que convertir esa copia.
+    fn draw_cursor(&mut self, cursor: &Cursor) -> bool {
+        if self.format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return false;
+        }
+        let Some(shape) = cursor.shape.as_ref() else { return false };
+        let Some(bbox) = cursor.rect(self.quarter, self.size) else { return false };
+        // Un cursor real mide decenas de píxeles; si DXGI entrega algo enorme, se ignora.
+        if bbox.w > 1024 || bbox.h > 1024 {
+            return false;
+        }
+        let Some(inter) = bbox.clip(self.size.0, self.size.1) else { return false };
+        if let Err(e) = self.draw_cursor_inner(shape, bbox, inter) {
+            if !self.cursor_failed {
+                self.cursor_failed = true;
+                log(&format!("no se pudo dibujar el cursor: {e}"));
+            }
+            return false;
+        }
+        self.cursor_failed = false;
+        true
+    }
+
+    fn draw_cursor_inner(&mut self, shape: &Shape, bbox: Rect, inter: Rect) -> Result<()> {
+        self.ensure_staging(bbox.w, bbox.h)?;
+        let (staging, _, _) = self.staging.as_ref().unwrap();
+        let ox = (inter.x - bbox.x) as u32;
+        let oy = (inter.y - bbox.y) as u32;
+        unsafe {
+            self.context.CopyResource(&self.dst, &self.src);
+            let from = D3D11_BOX {
+                left: inter.x as u32,
+                top: inter.y as u32,
+                front: 0,
+                right: (inter.x + inter.w as i32) as u32,
+                bottom: (inter.y + inter.h as i32) as u32,
+                back: 1,
+            };
+            self.context.CopySubresourceRegion(staging, 0, ox, oy, 0, &self.src, 0, Some(&from));
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(staging, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut m))?;
+            let pitch = m.RowPitch as usize;
+            let len = pitch * bbox.h as usize;
+            let base = std::slice::from_raw_parts_mut(m.pData as *mut u8, len);
+            cursor::composite(shape, bbox, inter, self.quarter, base, pitch);
+            self.context.Unmap(staging, 0);
+            let to = D3D11_BOX {
+                left: ox,
+                top: oy,
+                front: 0,
+                right: ox + inter.w,
+                bottom: oy + inter.h,
+                back: 1,
+            };
+            self.context.CopySubresourceRegion(&self.dst, 0, inter.x as u32, inter.y as u32, 0, staging, 0, Some(&to));
+        }
+        Ok(())
+    }
+
+    fn ensure_staging(&mut self, w: u32, h: u32) -> Result<()> {
+        if self.staging.as_ref().is_some_and(|(_, sw, sh)| *sw == w && *sh == h) {
+            return Ok(());
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+        self.staging = Some((tex.unwrap(), w, h));
+        Ok(())
     }
 
     /// Brillo promedio de la imagen capturada y de la convertida, para el log: muestra en qué paso se

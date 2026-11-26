@@ -4,6 +4,7 @@ pub mod audio;
 mod capture;
 pub mod clock;
 mod convert;
+pub mod cursor;
 mod encoder;
 mod game;
 pub mod live;

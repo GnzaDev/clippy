@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION, DXGI_MODE_ROTAT
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 
+use super::cursor::{Cursor, Shape, MONOCHROME};
 use super::screen::{self, wide};
 use crate::i18n::tr;
 use crate::log::log;
@@ -74,6 +75,12 @@ pub struct Capture {
     failing: bool,
     /// Último monitor que no se pudo seguir sin reiniciar (para avisarlo una sola vez).
     skipped: Option<HMONITOR>,
+    /// Posición, visibilidad y forma del puntero (DXGI no lo incluye en la imagen).
+    cursor: Cursor,
+    /// Ya se avisó en el log que no se puede leer la forma del cursor.
+    cursor_failed: bool,
+    /// Último tipo de cursor avisado en el log.
+    cursor_logged: Option<u32>,
 }
 
 impl Capture {
@@ -142,6 +149,9 @@ impl Capture {
                 failing_since: None,
                 failing: false,
                 skipped: None,
+                cursor: Cursor::default(),
+                cursor_failed: false,
+                cursor_logged: None,
             };
             cap.open()?;
             Ok(cap)
@@ -158,6 +168,8 @@ impl Capture {
         let dup = unsafe { self.out.output.DuplicateOutput(&self.device)? };
         self.rotation = unsafe { dup.GetDesc() }.Rotation;
         self.dup = Some(dup);
+        // La posición del puntero es relativa a esta salida: hasta el próximo movimiento no se sabe dónde va.
+        self.cursor.visible = false;
         // Se vuelve a abrir cada vez que un juego cambia el modo de video: ahí se ve si se estira.
         self.stretch = screen::all().into_iter().find(|s| s.name == self.out.name && !s.keeps_shape).map(|s| s.panel);
         Ok(())
@@ -235,6 +247,7 @@ impl Capture {
         let mut res: Option<IDXGIResource> = None;
         match unsafe { dup.AcquireNextFrame(0, &mut info, &mut res) } {
             Ok(()) => {
+                self.read_cursor(&dup, &info);
                 let r = if info.LastPresentTime != 0 {
                     match res {
                         Some(res) => res.cast::<ID3D11Texture2D>().map_err(Into::into).and_then(|t| self.copy(&t)),
@@ -258,6 +271,50 @@ impl Capture {
             }
         }
         Ok(())
+    }
+
+    /// Posición, visibilidad y forma del puntero de este monitor.
+    pub fn cursor(&self) -> &Cursor {
+        &self.cursor
+    }
+
+    /// Lee el puntero del cuadro que se acaba de adquirir (antes de `ReleaseFrame`).
+    fn read_cursor(&mut self, dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO) {
+        // `PointerPosition` solo es válido cuando hubo una actualización del mouse.
+        if info.LastMouseUpdateTime == 0 {
+            return;
+        }
+        self.cursor.visible = info.PointerPosition.Visible.as_bool();
+        self.cursor.position = (info.PointerPosition.Position.x, info.PointerPosition.Position.y);
+        if info.PointerShapeBufferSize == 0 {
+            return;
+        }
+        let size = info.PointerShapeBufferSize as usize;
+        let mut data = vec![0u8; size];
+        let mut required = 0u32;
+        let mut shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+        let read = unsafe {
+            dup.GetFramePointerShape(info.PointerShapeBufferSize, data.as_mut_ptr().cast(), &mut required, &mut shape)
+        };
+        if let Err(e) = read {
+            if !self.cursor_failed {
+                self.cursor_failed = true;
+                log(&format!("no se pudo leer la forma del cursor: {e}"));
+            }
+            return;
+        }
+        self.cursor_failed = false;
+        if required > 0 {
+            data.truncate((required as usize).min(size));
+        }
+        let kind = shape.Type;
+        if self.cursor_logged != Some(kind) {
+            self.cursor_logged = Some(kind);
+            log(&format!("cursor: forma {} de {}x{}", kind, shape.Width, shape.Height));
+        }
+        // En monocromo, `Height` es el doble: primero la máscara AND y después la XOR.
+        let height = if kind == MONOCHROME { shape.Height / 2 } else { shape.Height };
+        self.cursor.shape = Some(Shape { kind, width: shape.Width, height, pitch: shape.Pitch, data });
     }
 
     fn copy(&mut self, frame: &ID3D11Texture2D) -> Result<()> {

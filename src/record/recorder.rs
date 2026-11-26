@@ -544,7 +544,7 @@ fn session(
             if let Some(c) = conv.as_mut() {
                 // Solo convertir si el encoder pidió otra imagen; si está ocupado se salta un cuadro.
                 if enc.pending_input > 0 {
-                    let tex = if visible { c.convert()? } else { c.black() };
+                    let tex = if visible { c.convert(cap.cursor())? } else { c.black() };
                     if visible && probe_at.is_some_and(|t| now >= t) {
                         probe_at = None;
                         log(&c.probe(&tex));
