@@ -97,7 +97,7 @@ impl EditorApp {
         }
         self.pause();
         self.export_dlg = Some(ExportDialog {
-            name: format!("Clippy_edit_{}", file_stamp()),
+            name: self.export_name(),
             dir: self.cfg.output_dir.clone(),
             height: self.prefs.export_height,
             fps: self.prefs.export_fps,
@@ -105,6 +105,16 @@ impl EditorApp {
             size_mb: self.prefs.export_size_mb.max(1),
             discord: self.prefs.discord.normalized(),
         });
+    }
+
+    /// Nombre por defecto: el del primer clip de la edición con "editado" al final.
+    fn export_name(&self) -> String {
+        let edited = tr!("editado", "edited", "editado");
+        let edit = self.edit();
+        match edit.first_video().and_then(|v| v.path.file_stem()) {
+            Some(original) => format!("{} {edited}", original.to_string_lossy()),
+            None => format!("{edited} {}", file_stamp()),
+        }
     }
 
     /// Lo que va a salir con las opciones del diálogo.

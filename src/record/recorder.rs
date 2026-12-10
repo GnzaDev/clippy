@@ -293,13 +293,14 @@ struct LiveRecord {
     audio_from: i64,
 }
 
-/// Ruta libre en `dir` con la fecha actual (`Clippy_<stamp>.mp4`, con sufijo si ya existe).
-fn clip_path(dir: &Path) -> PathBuf {
+/// Ruta libre en la carpeta del juego, con su nombre y la fecha (`<juego> <stamp>.mp4`, con sufijo si ya existe).
+fn clip_path(root: &Path, game: &str) -> PathBuf {
+    let dir = root.join(game);
     let stamp = file_stamp();
-    let mut path = dir.join(format!("Clippy_{stamp}.mp4"));
+    let mut path = dir.join(format!("{game} {stamp}.mp4"));
     let mut i = 2;
     while path.exists() {
-        path = dir.join(format!("Clippy_{stamp}_{i}.mp4"));
+        path = dir.join(format!("{game} {stamp} ({i}).mp4"));
         i += 1;
     }
     path
@@ -462,7 +463,7 @@ fn session(
                 }
                 Ok(Cmd::StartRecord) => {
                     if live.is_none() && pending.is_none() {
-                        pending = Some(PendingRecord { path: clip_path(&cfg.output_dir.join(au.game.folder_name())) });
+                        pending = Some(PendingRecord { path: clip_path(&cfg.output_dir, &au.game.folder_name()) });
                     }
                 }
                 Ok(Cmd::StopRecord) => {
@@ -655,7 +656,7 @@ fn save_clip(cfg: &Config, packets: &VecDeque<Packet>, enc: &Encoder, au: &Audio
         }
     }
 
-    let path = clip_path(&cfg.output_dir.join(au.game.folder_name()));
+    let path = clip_path(&cfg.output_dir, &au.game.folder_name());
     let job = mux::Job { path, video_type, packets: pk, base, frame_dur, audio };
     let notify = notify.clone();
     std::thread::spawn(move || match mux::write(job) {
