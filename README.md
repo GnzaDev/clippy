@@ -14,6 +14,13 @@ Si el fork todavía no tiene releases publicados, no hay una actualización que 
 
 ## Cambios de este fork
 
+Fork personal de uso propio, modificado por gnz desde noviembre de 2026. No tiene soporte; para el
+proyecto original, consultá su repositorio. El historial de git registra la fecha de cada cambio.
+
+- **Ventana principal rediseñada (diciembre de 2026):** Inicio pasa a ser un resumen con la tecla para
+  guardar clips, la grabación de pantalla completa, cómo se graba y los clips recientes con miniatura.
+  Toda la configuración de video, audio y carpeta va en la página nueva Grabación. La ventana usa todo
+  el ancho, con paneles redondeados, y la barra lateral muestra «Clippy × gnz».
 - **Carpetas por juego:** los clips nuevos van a `<carpeta de clips>/<nombre del juego>/`.
   Se usa ProductName del ejecutable; si no está disponible, su nombre sin `.exe`.
   Sin juego detectado van a `Escritorio/`. Los clips existentes no se mueven.
@@ -24,7 +31,7 @@ Si el fork todavía no tiene releases publicados, no hay una actualización que 
   Si la salida se desconecta, no se captura otra automáticamente: reconectala o elegí otra.
   Tocá `Actualizar` para buscar dispositivos conectados.
 - El actualizador consulta este fork y no reutiliza la caché de actualizaciones del original.
-- **Identificación:** Acerca de muestra «Modificado por gnz» junto a la versión.
+- **Identificación (noviembre de 2026):** Acerca de muestra «Modificado por gnz» junto a la versión.
 - **Discord:** en el editor, Exportar → Destino → Discord · 10 MB permite elegir **30 o 60 FPS**
   y resolución **Automática, 1080p, 720p o 480p**. Automática baja la resolución, no los FPS elegidos;
   nunca amplía el original ni inventa cuadros si la fuente tiene menos FPS. El audio de esta copia usa
