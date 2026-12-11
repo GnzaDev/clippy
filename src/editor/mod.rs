@@ -4,7 +4,7 @@
 //! Al cerrar la ventana el proceso termina.
 
 mod browser;
-mod library;
+pub mod library;
 mod inspector;
 mod media;
 mod player;

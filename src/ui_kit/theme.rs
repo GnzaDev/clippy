@@ -11,9 +11,12 @@ use eframe::egui::emath::TSTransform;
 
 use crate::i18n::tr;
 
-pub const BG: Color32 = Color32::from_rgb(10, 10, 10);
-pub const CARD: Color32 = Color32::from_rgb(18, 18, 18);
-pub const LINE: Color32 = Color32::from_rgb(38, 38, 38);
+pub const BG: Color32 = Color32::from_rgb(6, 6, 8);
+/// Superficie de los paneles grandes (el contenido de la ventana principal), apenas más clara que `BG`.
+pub const PANEL: Color32 = Color32::from_rgb(11, 11, 14);
+/// Tarjetas: un relleno apenas más claro que el panel.
+pub const CARD: Color32 = Color32::from_rgb(17, 17, 21);
+pub const LINE: Color32 = Color32::from_rgb(36, 36, 42);
 pub const CONTROL: Color32 = Color32::from_rgb(32, 32, 32);
 pub const CONTROL_HOVER: Color32 = Color32::from_rgb(48, 48, 48);
 pub const TEXT: Color32 = Color32::from_rgb(245, 245, 245);
@@ -43,6 +46,29 @@ pub const TRACK_AUDIO: Color32 = Color32::from_rgb(22, 22, 22);
 /// Fondo de una pista de la línea de tiempo (donde no hay clips).
 pub const TRACK_LANE: Color32 = Color32::from_rgb(13, 13, 13);
 pub const WAVE: Color32 = Color32::from_gray(200);
+
+// --- Radios -----------------------------------------------------------------------------
+// Escala de esquinas redondeadas: cuanto más grande el contenedor, más redondo.
+
+/// Contenedor más grande de una ventana (el panel de contenido).
+pub const RADIUS_SHELL: f32 = 28.0;
+/// Tarjetas (`card`, `hero_card`).
+pub const RADIUS_CARD: f32 = 20.0;
+/// Piezas dentro de una tarjeta: campos, tecla, ítems de navegación, casillas.
+pub const RADIUS_SUB: f32 = 14.0;
+/// Botones y grupos de opciones: completamente redondos (egui lo recorta a la mitad de la altura).
+pub const RADIUS_PILL: f32 = 999.0;
+
+// --- Espaciado --------------------------------------------------------------------------
+
+/// Aire entre tarjetas, entre columnas y entre paneles grandes.
+pub const GAP: f32 = 16.0;
+/// Alto de una fila "etiqueta | control".
+pub const ROW_H: f32 = 38.0;
+/// Margen exterior de los paneles flotantes de una ventana.
+pub const PANEL_MARGIN: f32 = 12.0;
+/// Hueco entre dos paneles flotantes (cada uno pone la mitad).
+pub const PANEL_GAP: f32 = 10.0;
 
 // --- Movimiento -------------------------------------------------------------------------
 // Todo lo que se mueve usa estas duraciones (segundos) y curvas, así no se separan con el tiempo.
@@ -149,7 +175,7 @@ pub fn setup_style(ctx: &egui::Context) {
         (&mut v.widgets.active, CONTROL_HOVER),
         (&mut v.widgets.open, CONTROL_HOVER),
     ] {
-        w.rounding = 6.0.into();
+        w.rounding = RADIUS_SUB.into();
         w.bg_stroke = Stroke::NONE;
         w.weak_bg_fill = fill;
         w.bg_fill = fill;
@@ -444,14 +470,14 @@ fn button_impl(ui: &mut egui::Ui, glyph: Option<Glyph>, text: &str, kind: Kind, 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), if enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         let (fill, fg) = colors(kind, enabled, resp.hovered(), resp.is_pointer_button_down_on());
-        let mut shapes = vec![Shape::rect_filled(rect, 6.0, fill)];
+        let mut shapes = vec![Shape::rect_filled(rect, RADIUS_PILL, fill)];
         if kind == Kind::Danger && enabled {
-            shapes.push(Shape::rect_stroke(rect.shrink(0.5), 6.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 40, 40))));
+            shapes.push(Shape::rect_stroke(rect.shrink(0.5), RADIUS_PILL, Stroke::new(1.0_f32, Color32::from_rgb(110, 40, 40))));
         }
         if kind == Kind::Ghost {
             // Borde fino: que se vea como un botón aunque no tenga fondo.
             let c = if enabled { BORDER } else { LINE };
-            shapes.push(Shape::rect_stroke(rect.shrink(0.5), 6.0, Stroke::new(1.0_f32, c)));
+            shapes.push(Shape::rect_stroke(rect.shrink(0.5), RADIUS_PILL, Stroke::new(1.0_f32, c)));
         }
         // Ícono y texto se centran como un solo bloque.
         let left = rect.center().x - (icon_w + galley.size().x) / 2.0;
@@ -497,21 +523,91 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str)]
     changed
 }
 
+/// Sección plana: un título chico y sus filas directo sobre el panel (sin caja), separadas por líneas finas.
 pub fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     caption(ui, title);
-    card(ui, add);
-    ui.add_space(14.0);
+    flat(ui, add);
+    ui.add_space(GAP);
+}
+
+/// Como `section`, con un control a la derecha del título (ej. un botón "Editar").
+pub fn section_with(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.label(caption_text(title));
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+    flat(ui, add);
+    ui.add_space(GAP);
+}
+
+/// Contenido sin caja con el mismo aire entre elementos que `card`.
+pub fn flat(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        add(ui);
+    });
+}
+
+/// Aire de arriba y de abajo de una fila de ajuste (`setting_row`).
+const SETTING_PAD: f32 = 14.0;
+
+/// Lista de filas de ajuste: pegadas entre sí, separadas solo por la línea fina de cada fila.
+pub fn setting_list(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
+}
+
+/// Fila de ajuste: el nombre, abajo una línea corta de descripción (cortada con "…", el texto largo `full` al
+/// pasar el mouse; en rojo si es un aviso) y debajo el control, con todo el ancho. Todas llevan una línea fina
+/// arriba, salvo la primera de la lista.
+pub fn setting_row(ui: &mut egui::Ui, name: &str, desc: &str, full: &str, warn: bool, control: impl FnOnce(&mut egui::Ui)) {
+    let (w, top) = (ui.available_width(), ui.cursor().min);
+    if top.y > ui.min_rect().top() {
+        ui.painter().hline(top.x..=top.x + w, top.y, Stroke::new(1.0_f32, LINE));
+    }
+    ui.add_space(SETTING_PAD);
+    ui.add(egui::Label::new(RichText::new(name).size(15.0).color(TEXT)).truncate());
+    ui.add_space(2.0);
+    let col = if warn { DANGER } else { MUTED };
+    let r = ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(col)).truncate());
+    if !full.is_empty() {
+        r.on_hover_text(full);
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| control(ui));
+    ui.add_space(SETTING_PAD);
+}
+
+/// Campo con una ruta (cortada con "…", completa al pasar el mouse) y un botón a la derecha. Devuelve true al tocar el botón.
+pub fn path_field(ui: &mut egui::Ui, path: &str, button_text: &str) -> bool {
+    let mut clicked = false;
+    egui::Frame::none().fill(CONTROL).rounding(RADIUS_PILL).inner_margin(Margin { left: 16.0, right: 4.0, top: 3.0, bottom: 3.0 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                clicked = button(ui, button_text, Kind::Ghost).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(path).color(TEXT)).truncate()).on_hover_text(path);
+                });
+            });
+        });
+    });
+    clicked
 }
 
 pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, LINE))
-        .rounding(10.0)
-        .inner_margin(Margin::symmetric(18.0, 14.0))
+        .rounding(RADIUS_CARD)
+        .inner_margin(Margin::symmetric(20.0, 20.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.spacing_mut().item_spacing.y = 12.0;
             add(ui);
         });
 }
@@ -519,9 +615,9 @@ pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 /// Tarjeta destacada (lo principal de una página): un poco más clara y con más aire que `card`.
 pub fn hero_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
-        .fill(Color32::from_rgb(22, 22, 22))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(60, 60, 60)))
-        .rounding(12.0)
+        .fill(Color32::from_rgb(22, 22, 27))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 56, 64)))
+        .rounding(RADIUS_CARD)
         .inner_margin(Margin::symmetric(24.0, 20.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -529,8 +625,27 @@ pub fn hero_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
+/// Casilla de solo lectura dentro de una tarjeta: título chico y el valor (cortado con "…", completo al pasar el mouse).
+pub fn stat_tile(ui: &mut egui::Ui, label: &str, value: &str) {
+    egui::Frame::none()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .rounding(RADIUS_SUB)
+        .inner_margin(Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(label).size(12.0).color(MUTED));
+            ui.add(egui::Label::new(RichText::new(value).family(bold()).size(16.0).color(TEXT)).truncate()).on_hover_text(value);
+        });
+}
+
+fn caption_text(title: &str) -> RichText {
+    RichText::new(title.to_uppercase()).size(11.5).color(MUTED).extra_letter_spacing(1.2)
+}
+
 pub fn caption(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).color(MUTED).extra_letter_spacing(1.2));
+    ui.label(caption_text(title));
     ui.add_space(2.0);
 }
 
@@ -543,8 +658,8 @@ pub fn divider(ui: &mut egui::Ui) {
 /// Fila "etiqueta | control" con la etiqueta en una columna fija.
 pub fn row(ui: &mut egui::Ui, label: &str, label_w: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.set_min_height(34.0);
-        ui.allocate_ui_with_layout(egui::vec2(label_w, 34.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(ROW_H);
+        ui.allocate_ui_with_layout(egui::vec2(label_w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(label_w);
             ui.label(RichText::new(label).color(TEXT));
         });
@@ -556,7 +671,7 @@ pub fn row(ui: &mut egui::Ui, label: &str, label_w: f32, add: impl FnOnce(&mut e
 pub fn hint(ui: &mut egui::Ui, indent: f32, text: impl Into<String>) {
     ui.horizontal(|ui| {
         ui.add_space(indent);
-        ui.add(egui::Label::new(RichText::new(text.into()).size(12.5).color(MUTED)).wrap());
+        ui.add(egui::Label::new(RichText::new(text.into()).size(12.5).line_height(Some(18.0)).color(MUTED)).wrap());
     });
 }
 
@@ -630,20 +745,6 @@ pub fn fmt_secs(s: u32) -> String {
         (m, 0) => format!("{m} min"),
         (m, s) => format!("{m} min {s} s"),
     }
-}
-
-/// Contenedor centrado de ancho máximo (para ventanas maximizadas).
-pub fn centered(ui: &mut egui::Ui, max_w: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let avail = ui.available_width();
-    let w = avail.min(max_w);
-    let pad = ((avail - w) / 2.0).max(0.0);
-    ui.horizontal_top(|ui| {
-        ui.add_space(pad);
-        ui.vertical(|ui| {
-            ui.set_width(w);
-            add(ui);
-        });
-    });
 }
 
 /// Diálogo modal: encabezado (título, descripción y X), cuerpo y pie con botones.
@@ -799,11 +900,7 @@ pub fn nav_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, 7.0, fill);
-    if active {
-        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 9.0), egui::vec2(3.0, rect.height() - 18.0));
-        ui.painter().rect_filled(bar, 1.5, WHITE);
-    }
+    ui.painter().rect_filled(rect, RADIUS_SUB, fill);
     let color = if active { TEXT } else { MUTED };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(14.5), color);
     let pos = egui::pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0);
@@ -832,11 +929,11 @@ pub fn keycap(ui: &mut egui::Ui, text: &str, waiting: bool) -> egui::Response {
         let hover = if resp.hovered() || waiting { 1.0 } else { 0.0 };
         let p = ui.painter();
         let body = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, LIP), rect.max);
-        p.rect_filled(body, 12.0, Color32::from_rgb(20, 20, 20));
+        p.rect_filled(body, RADIUS_SUB, Color32::from_rgb(20, 20, 20));
         let face = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, LIP * t), egui::vec2(w, H - LIP));
-        p.rect_filled(face, 12.0, mix(Color32::from_rgb(34, 34, 34), Color32::from_rgb(42, 42, 42), hover));
+        p.rect_filled(face, RADIUS_SUB, mix(Color32::from_rgb(34, 34, 34), Color32::from_rgb(42, 42, 42), hover));
         let edge = if waiting { WHITE } else { mix(Color32::from_rgb(58, 58, 58), Color32::from_rgb(90, 90, 90), hover) };
-        p.rect_stroke(face.shrink(0.5), 12.0, Stroke::new(if waiting { 1.5_f32 } else { 1.0 }, edge));
+        p.rect_stroke(face.shrink(0.5), RADIUS_SUB, Stroke::new(if waiting { 1.5_f32 } else { 1.0 }, edge));
         let col = if waiting { MUTED } else { TEXT };
         // Etiqueta abajo a la izquierda, como en un teclado.
         let pos = egui::pos2(face.left() + 18.0, face.bottom() - 14.0 - galley.size().y);
@@ -915,4 +1012,42 @@ pub fn play_button(ui: &mut egui::Ui, playing: bool, size: f32) -> egui::Respons
     }
     paint_pressed(ui, c, press(ui, &resp), PRESS_DEPTH_ICON, shapes);
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Alto del renglón de texto (nombre y fecha) de una `clip_card`.
+const CLIP_CARD_TEXT_H: f32 = 44.0;
+
+/// Tarjeta de un clip: miniatura 16:9 redondeada (recortada al centro), duración, nombre cortado con "…"
+/// (completo al pasar el mouse) y cuándo se guardó. Sin la portada todavía, queda el fondo liso.
+pub fn clip_card(ui: &mut egui::Ui, w: f32, cover: Option<&egui::TextureHandle>, duration: Option<&str>, name: &str, when: &str) -> egui::Response {
+    let thumb_h = (w * 9.0 / 16.0).floor();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, thumb_h + CLIP_CARD_TEXT_H), Sense::click());
+    if ui.is_rect_visible(rect) {
+        // Al apretar, todo se achica hacia el centro.
+        let s = 1.0 - PRESS_DEPTH * press(ui, &resp);
+        let rect = Rect::from_center_size(rect.center(), rect.size() * s);
+        let thumb = Rect::from_min_size(rect.min, egui::vec2(rect.width(), thumb_h * s));
+        ui.painter().rect_filled(thumb, RADIUS_SUB, CONTROL);
+        if let Some(t) = cover {
+            // Recorte centrado para que cualquier forma de video llene la miniatura.
+            let (tex, want) = (t.size_vec2().x / t.size_vec2().y, thumb.width() / thumb.height());
+            let (kx, ky) = if tex > want { (want / tex, 1.0) } else { (1.0, tex / want) };
+            let uv = Rect::from_min_max(Pos2::new((1.0 - kx) / 2.0, (1.0 - ky) / 2.0), Pos2::new((1.0 + kx) / 2.0, (1.0 + ky) / 2.0));
+            egui::Image::new(egui::load::SizedTexture::from_handle(t)).uv(uv).rounding(RADIUS_SUB).paint_at(ui, thumb);
+        }
+        if resp.hovered() {
+            ui.painter().rect_stroke(thumb, RADIUS_SUB, Stroke::new(1.0_f32, BORDER));
+        }
+        if let Some(d) = duration {
+            let g = ui.painter().layout_no_wrap(d.to_owned(), FontId::proportional(11.5), WHITE);
+            let r = Rect::from_min_size(thumb.right_bottom() - g.size() - egui::vec2(14.0, 10.0), g.size() + egui::vec2(8.0, 4.0));
+            ui.painter().rect_filled(r, 4.0, BADGE);
+            ui.painter().galley(r.min + egui::vec2(4.0, 2.0), g, WHITE);
+        }
+        let title = one_line(ui.painter(), name.to_owned(), FontId::proportional(13.0), rect.width() - 4.0);
+        ui.painter().galley(Pos2::new(rect.left() + 2.0, thumb.bottom() + 6.0), title, TEXT);
+        let sub = one_line(ui.painter(), when.to_owned(), FontId::proportional(11.5), rect.width() - 4.0);
+        ui.painter().galley(Pos2::new(rect.left() + 2.0, thumb.bottom() + 25.0), sub, MUTED);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
 }

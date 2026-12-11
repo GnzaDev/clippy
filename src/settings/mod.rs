@@ -1,7 +1,6 @@
 //! Ventana principal / ajustes (proceso aparte: `clippy.exe --settings`).
 //! Al cerrarla el proceso termina, así que mientras jugás no ocupa nada.
 
-use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align, Layout, Margin, RichText};
@@ -12,6 +11,7 @@ use crate::app::mode::{close_tray, find_tray, post_tray, Window, WM_HOTKEY_SUSPE
 use crate::app::status::{self, Status};
 use crate::app::update;
 use crate::config::{self, Config, GlobalAction};
+use crate::editor::library::{self, Asset, Loader};
 use crate::i18n::{self, tr, trf};
 use crate::record::audio;
 use crate::log::app_dir;
@@ -65,7 +65,10 @@ struct SettingsApp {
     /// Avisa cuando cambia algo afuera (config, clips, la grabadora): no se sondea.
     watcher: Watcher,
     mtime: Option<SystemTime>,
-    clips: (usize, Option<SystemTime>),
+    /// Todos los clips, los más nuevos primero (la portada y la duración de los últimos las lee `loader`).
+    clips: Vec<Asset>,
+    /// El mismo lector de portadas del editor: decodifica en segundo plano y repinta solo cuando llega una.
+    loader: Loader,
     mics: Vec<(String, String)>,
     outputs: Vec<(String, String)>,
     /// Versión nueva disponible y estado de la descarga.
@@ -92,6 +95,7 @@ struct SettingsApp {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Home,
+    Recording,
     Keys,
     General,
 }
@@ -99,7 +103,7 @@ enum Page {
 impl SettingsApp {
     fn new(ctx: egui::Context) -> Self {
         let cfg = config::load();
-        let watcher = Watcher::new(ctx, watched_dirs(&cfg), true);
+        let watcher = Watcher::new(ctx.clone(), watched_dirs(&cfg), true);
         let mut s = Self {
             saved: cfg.clone(),
             prev: cfg.clone(),
@@ -113,7 +117,8 @@ impl SettingsApp {
             recorder: Status::default(),
             watcher,
             mtime: config::config_mtime(),
-            clips: (0, None),
+            clips: Vec::new(),
+            loader: Loader::new(ctx),
             mics: audio::capture_devices(),
             outputs: audio::output_devices(),
             update: None,
@@ -248,7 +253,7 @@ impl SettingsApp {
         // de abrir esta ventana, si hubo que bajar el texto).
         self.news = update::news();
         // Un clip dentro de una carpeta de juego no cambia la fecha de la raíz.
-        self.clips = count_clips(&self.cfg.output_dir);
+        self.clips = library::all_clips(&self.cfg.output_dir);
         // Si se cambió algo desde la bandeja (ej. pausar), reflejarlo acá.
         let m = config::config_mtime();
         if m != self.mtime {
@@ -312,16 +317,34 @@ impl eframe::App for SettingsApp {
         egui::SidePanel::left("nav")
             .exact_width(260.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(CARD).inner_margin(Margin::symmetric(16.0, 18.0)))
-            .show(ctx, |ui| self.nav(ui));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(Margin::symmetric(36.0, 28.0)))
+            .frame(egui::Frame::none().fill(BG).inner_margin(Margin {
+                left: PANEL_MARGIN,
+                right: PANEL_GAP / 2.0,
+                top: PANEL_MARGIN,
+                bottom: PANEL_MARGIN,
+            }))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    centered(ui, 860.0, |ui| {
+                // La barra y el contenido son dos paneles redondeados que flotan sobre el fondo.
+                egui::Frame::none().fill(PANEL).rounding(RADIUS_SHELL).inner_margin(Margin::symmetric(16.0, 18.0)).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.nav(ui);
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(Margin {
+                left: PANEL_GAP / 2.0,
+                right: PANEL_MARGIN,
+                top: PANEL_MARGIN,
+                bottom: PANEL_MARGIN,
+            }))
+            .show(ctx, |ui| {
+                egui::Frame::none().fill(PANEL).rounding(RADIUS_SHELL).inner_margin(Margin::symmetric(32.0, 26.0)).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                         match self.page {
                             Page::Home => self.home_page(ui),
+                            Page::Recording => self.recording_page(ui),
                             Page::Keys => {
                                 page_title(
                                     ui,
@@ -416,59 +439,4 @@ impl eframe::App for SettingsApp {
 /// al arrancar) y la de los clips.
 fn watched_dirs(cfg: &Config) -> Vec<std::path::PathBuf> {
     vec![app_dir(), cfg.output_dir.clone()]
-}
-
-fn count_clips(dir: &Path) -> (usize, Option<SystemTime>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return (0, None) };
-    let mut n = 0;
-    let mut last = None;
-    let mut entries = Vec::new();
-    for e in rd.flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            entries.extend(std::fs::read_dir(e.path()).into_iter().flatten().flatten());
-        } else {
-            entries.push(e);
-        }
-    }
-    for e in entries {
-        if !e.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let p = e.path();
-        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
-            n += 1;
-            if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
-                if last.is_none_or(|l| m > l) {
-                    last = Some(m);
-                }
-            }
-        }
-    }
-    (n, last)
-}
-
-#[cfg(all(test, feature = "devtools"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clip_count_includes_game_folders_and_existing_root_clips() {
-        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("clip-count-{}-{stamp}", std::process::id()));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-        }
-        let _cleanup = Cleanup(root.clone());
-        std::fs::create_dir_all(root.join("Game")).unwrap();
-        std::fs::create_dir_all(root.join("Not a clip.mp4")).unwrap();
-        std::fs::write(root.join("old.mp4"), []).unwrap();
-        std::fs::write(root.join("Game/new.MP4"), []).unwrap();
-        std::fs::write(root.join("Game/notes.txt"), []).unwrap();
-        let (count, last) = count_clips(&root);
-        assert_eq!(count, 2);
-        assert!(last.is_some());
-        std::fs::remove_file(root.join("old.mp4")).unwrap();
-        assert_eq!(count_clips(&root).0, 1);
-    }
 }

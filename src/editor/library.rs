@@ -443,6 +443,16 @@ pub fn scan(root: &Path, dir: Option<&Path>, imported: &[PathBuf]) -> (Vec<Folde
     (folders, v)
 }
 
+/// Todos los clips de la carpeta de clips y de sus subcarpetas (las de cada juego), los más nuevos primero.
+pub fn all_clips(root: &Path) -> Vec<Asset> {
+    let (folders, mut all) = scan(root, None, &[]);
+    for f in folders {
+        all.extend(scan(root, Some(&f.path), &[]).1);
+    }
+    all.sort_by_key(|a| std::cmp::Reverse(a.modified));
+    all
+}
+
 /// Repite `op` un rato si falla: el editor (o el que lee las miniaturas) puede tener el archivo abierto un
 /// instante más.
 fn retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
@@ -540,4 +550,29 @@ pub fn pretty_name(p: &Path) -> String {
         }
     }
     stem
+}
+
+#[cfg(all(test, feature = "devtools"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_clips_includes_game_folders_and_root_clips() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("clip-all-{}-{stamp}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        std::fs::create_dir_all(root.join("Game")).unwrap();
+        std::fs::write(root.join("old.mp4"), []).unwrap();
+        std::fs::write(root.join("Game/new.MP4"), []).unwrap();
+        std::fs::write(root.join("Game/notes.txt"), []).unwrap();
+        assert_eq!(all_clips(&root).len(), 2);
+        std::fs::remove_file(root.join("old.mp4")).unwrap();
+        assert_eq!(all_clips(&root).len(), 1);
+    }
 }
